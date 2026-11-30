@@ -559,50 +559,54 @@ function DebtorLedgerModal({ debtor, onClose }: { debtor: ServerDebtor; onClose:
     reloadVouchers();
   }, [reloadVouchers]);
 
-  // Client-side deduplication filter: prevents identical or duplicate voucher imports from inflating ledger
-  const cleanVnoStr = (vno?: string) => (vno || '').replace(/\(optional\)/gi, '').trim().toLowerCase();
-  const isInvoiceVno = (vno?: string) => {
-    const c = cleanVnoStr(vno);
-    if (!c || c.startsWith('db-') || c.startsWith('hdfc-') || c.startsWith('yes-') || c.startsWith('cash-')) return false;
-    if (c.includes('@') || /^(aug|spt|oct|nov|dec|jan|feb|mar|apr|may|jun|jul)\s/i.test(c)) return false;
-    return true;
+  // Deduplication filter: prevents duplicate cross-ledger or re-uploaded vouchers from inflating ledger
+  const cleanVnoStr = (vno?: string) => {
+    if (!vno) return '';
+    return vno.replace(/\(optional\)/gi, '').replace(/^(db|hdfc|yes|cash|khan|jv)\s*[-_:]\s*/i, '').trim().toLowerCase();
   };
 
   const uniqueVouchers = useMemo(() => {
     // Sort so specialized vouchers come first, generic Day Book comes last
     const sorted = [...vouchers].sort((a, b) => {
-      const aIsGeneric = (a.book_source === 'Day Book') && (!a.voucher_no || a.voucher_no.toLowerCase().startsWith('db-'));
-      const bIsGeneric = (b.book_source === 'Day Book') && (!b.voucher_no || b.voucher_no.toLowerCase().startsWith('db-'));
+      const aNo = cleanVnoStr(a.voucher_no);
+      const bNo = cleanVnoStr(b.voucher_no);
+      const aIsGeneric = (a.book_source === 'Day Book') && !aNo;
+      const bIsGeneric = (b.book_source === 'Day Book') && !bNo;
       if (aIsGeneric && !bIsGeneric) return 1;
       if (!aIsGeneric && bIsGeneric) return -1;
       return 0;
     });
 
-    const seenInvoices = new Set<string>();
+    const seenVouchers = new Set<string>();
     const seenGenericMatch = new Set<string>();
     const seenContent = new Set<string>();
     const result: ServerVoucher[] = [];
 
     for (const v of sorted) {
-      const vno = cleanVnoStr(v.voucher_no);
+      const vnoClean = cleanVnoStr(v.voucher_no);
       const vt = (v.voucher_type || '').toLowerCase();
+      const deb = v.debit_paise || 0;
+      const cred = v.credit_paise || 0;
+      const vdate = v.voucher_date || '';
+      const bs = v.book_source || '';
+      const narr = (v.narration || '').trim().toLowerCase();
 
-      // Real invoice number: deduplicate exact invoice duplicates
-      if (isInvoiceVno(v.voucher_no)) {
-        const invKey = `${v.voucher_date}:${vt}:${vno}:${v.debit_paise}:${v.credit_paise}`;
-        if (seenInvoices.has(invKey)) continue;
-        seenInvoices.add(invKey);
+      // Rule 2: Same amount, date, voucher name (clean voucher number)
+      if (vnoClean) {
+        const vKey = `${vdate}:${vt}:${vnoClean}:${deb}:${cred}`;
+        if (seenVouchers.has(vKey)) continue;
+        seenVouchers.add(vKey);
       }
 
       // Cross-book generic match: if specialized entry exists for same date/type/amount, skip generic Day Book
-      const genericKey = `${v.voucher_date}:${vt}:${v.debit_paise}:${v.credit_paise}`;
-      const isGenericDb = (v.book_source === 'Day Book') && (!v.voucher_no || v.voucher_no.toLowerCase().startsWith('db-'));
+      const genericKey = `${vdate}:${vt}:${deb}:${cred}`;
+      const isGenericDb = (bs === 'Day Book') && !vnoClean;
       if (isGenericDb && seenGenericMatch.has(genericKey)) {
         continue;
       }
 
       // Exact full content match
-      const contentKey = `${v.voucher_date}:${vt}:${vno}:${v.debit_paise}:${v.credit_paise}:${v.book_source || ''}:${(v.narration || '').trim().toLowerCase()}`;
+      const contentKey = `${vdate}:${vt}:${vnoClean}:${deb}:${cred}:${bs}:${narr}`;
       if (seenContent.has(contentKey)) continue;
       seenContent.add(contentKey);
 

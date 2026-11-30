@@ -1792,62 +1792,55 @@ def find_or_create_party_by_name(conn, party_name: str, party_type: str = "custo
 def deduplicate_vouchers_for_party(vouchers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     Applies authoritative deduplication on a party's vouchers:
-    1. Real invoice number match: deduplicate exact duplicate invoices (same date, type, invoice_no, debit, credit).
+    1. If any voucher matches same amount, date, and voucher name/number, keep only one copy.
     2. Cross-book generic match: if specialized entry exists for same date, type, amount, skip generic Day Book copy.
-    3. Exact full content match: skip identical voucher date, type, no, debit, credit, book_source, narration.
+    3. Exact full content match: skip identical duplicate rows.
     """
     def clean_vno_str(vno: str | None) -> str:
         if not vno:
             return ""
-        return re.sub(r'\(optional\)', '', str(vno), flags=re.IGNORECASE).strip().lower()
-
-    def is_invoice_vno(vno: str | None) -> bool:
-        c = clean_vno_str(vno)
-        if not c or c.startswith('db-') or c.startswith('hdfc-') or c.startswith('yes-') or c.startswith('cash-'):
-            return False
-        if '@' in c or re.match(r'^(aug|spt|oct|nov|dec|jan|feb|mar|apr|may|jun|jul)\s', c, re.IGNORECASE):
-            return False
-        return True
+        s_clean = re.sub(r'\(optional\)', '', str(vno), flags=re.IGNORECASE).strip()
+        s_clean = re.sub(r'^(db|hdfc|yes|cash|khan|jv)\s*[-_:]\s*', '', s_clean, flags=re.IGNORECASE).strip()
+        return s_clean.lower()
 
     # Sort so specialized vouchers come first, generic Day Book comes last
     def sort_key(v: dict[str, Any]) -> int:
         bs = v.get("book_source") or ""
-        vno = str(v.get("voucher_no") or "").lower()
-        is_gen = (bs == "Day Book") and (not vno or vno.startswith("db-"))
+        vno = clean_vno_str(v.get("voucher_no"))
+        is_gen = (bs == "Day Book") and not vno
         return 1 if is_gen else 0
 
     sorted_v = sorted(vouchers, key=sort_key)
 
-    seen_invoices = set()
+    seen_vouchers = set()
     seen_generic_match = set()
     seen_content = set()
     result = []
 
     for v in sorted_v:
-        vno = clean_vno_str(v.get("voucher_no"))
+        vno_clean = clean_vno_str(v.get("voucher_no"))
         vt = (v.get("voucher_type") or "").lower()
         deb = v.get("debit_paise") or 0
         cred = v.get("credit_paise") or 0
         vdate = str(v.get("voucher_date") or "")
+        bs = v.get("book_source") or ""
+        narr = (v.get("narration") or "").strip().lower()
 
-        # Real invoice number deduplication
-        if is_invoice_vno(v.get("voucher_no")):
-            inv_key = f"{vdate}:{vt}:{vno}:{deb}:{cred}"
-            if inv_key in seen_invoices:
+        # Rule 2: Same amount, date, voucher name (clean voucher number)
+        if vno_clean:
+            v_key = f"{vdate}:{vt}:{vno_clean}:{deb}:{cred}"
+            if v_key in seen_vouchers:
                 continue
-            seen_invoices.add(inv_key)
+            seen_vouchers.add(v_key)
 
         # Cross-book generic match
         generic_key = f"{vdate}:{vt}:{deb}:{cred}"
-        vno_raw = str(v.get("voucher_no") or "").lower()
-        is_gen_db = (v.get("book_source") == "Day Book") and (not vno_raw or vno_raw.startswith("db-"))
+        is_gen_db = (bs == "Day Book") and not vno_clean
         if is_gen_db and generic_key in seen_generic_match:
             continue
 
         # Exact full content match
-        narr = (v.get("narration") or "").strip().lower()
-        bs = v.get("book_source") or ""
-        content_key = f"{vdate}:{vt}:{vno}:{deb}:{cred}:{bs}:{narr}"
+        content_key = f"{vdate}:{vt}:{vno_clean}:{deb}:{cred}:{bs}:{narr}"
         if content_key in seen_content:
             continue
 
@@ -1861,9 +1854,20 @@ def recompute_party_balance(party_id: str, conn = None):
     """Recomputes party balance directly from Opening Balance + Deduplicated Net Vouchers (Debits - Credits) - Direct Payments."""
     def _run(c):
         cur = c.cursor()
-        # Opening balance
-        cur.execute("SELECT amount_paise, direction FROM opening_balances WHERE customer_id = ? ORDER BY id DESC LIMIT 1", (party_id,))
+        # Opening balance - strictly prioritized from debtor balance.xlsx
+        cur.execute(
+            """
+            SELECT amount_paise, direction 
+            FROM opening_balances 
+            WHERE customer_id = ? AND source = 'debtor balance.xlsx'
+            ORDER BY id DESC LIMIT 1
+            """,
+            (party_id,)
+        )
         ob_row = cur.fetchone()
+        if not ob_row:
+            cur.execute("SELECT amount_paise, direction FROM opening_balances WHERE customer_id = ? ORDER BY id DESC LIMIT 1", (party_id,))
+            ob_row = cur.fetchone()
         if ob_row:
             ob_paise = ob_row[0] if (ob_row[1] or "debit").lower() in ("debit", "owes") else -ob_row[0]
         else:
@@ -1981,65 +1985,71 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
             cr_paise = v.get("creditPaise", 0)
             cur_book = v.get("bookSource", "")
 
-            # Universal deduplication (across same book re-uploads, revised files, and cross-book statements)
-            def clean_vno_value(vno_raw):
-                if not vno_raw:
-                    return "", True
-                s = re.sub(r'\(optional\)', '', str(vno_raw), flags=re.IGNORECASE).strip()
-                is_synthetic = bool(
-                    re.match(r'^(db|hdfc|yes|cash|khan|jv)\s*[-_:]\s*', s, flags=re.IGNORECASE)
-                    or any(s.lower().startswith(p) for p in ('aug ', 'spt ', 'oct ', 'nov ', 'dec ', 'jan ', 'feb ', 'mar ', 'apr ', 'may ', 'jun ', 'jul '))
-                    or '@' in s
-                )
-                clean = re.sub(r'^(db|hdfc|yes|cash|khan|jv)\s*[-_:]\s*', '', s, flags=re.IGNORECASE).strip().lower()
-                return clean, is_synthetic
+            # Clean voucher number / name
+            def clean_vno_str(s):
+                if not s:
+                    return ""
+                s_clean = re.sub(r'\(optional\)', '', str(s), flags=re.IGNORECASE).strip()
+                s_clean = re.sub(r'^(db|hdfc|yes|cash|khan|jv)\s*[-_:]\s*', '', s_clean, flags=re.IGNORECASE).strip()
+                return s_clean.lower()
 
-            clean_incoming_vno, incoming_is_synthetic = clean_vno_value(vch_no)
-            incoming_narr = re.sub(r'\s+', ' ', (v.get("narration") or "").strip().lower())
+            clean_incoming_vno = clean_vno_str(vch_no)
+            incoming_is_generic = (not clean_incoming_vno) or cur_book == "Day Book"
 
+            # Rule 1 & Rule 2: Check if this transaction already exists in the database
+            # If any other ledger matches same party, date, amount, and voucher name/number:
             cur.execute(
                 """
-                SELECT id, voucher_no, narration, book_source, file_sha256 FROM vouchers
+                SELECT id, voucher_no, voucher_type, narration, book_source FROM vouchers
                 WHERE voucher_date = ?
-                  AND LOWER(voucher_type) = LOWER(?)
                   AND (party_id = ? OR LOWER(TRIM(party_name)) = LOWER(TRIM(?)))
                   AND debit_paise = ?
                   AND credit_paise = ?
                 """,
-                (vch_date, vch_type, party_id, party_name, dr_paise, cr_paise)
+                (vch_date, party_id, party_name, dr_paise, cr_paise)
             )
             candidates = cur.fetchall()
 
-            cross_match_id = None
-            for cand_id, cand_vno, cand_narr, cand_bs, cand_fsha in candidates:
+            matched_id = None
+            for cand_id, cand_vno, cand_vtype, cand_narr, cand_bs in candidates:
                 if cand_id in claimed_cross_ids or cand_id in newly_inserted_ids:
                     continue
-                if file_sha and cand_fsha == file_sha and cand_bs == cur_book:
-                    continue
-                cand_clean_vno, cand_is_synthetic = clean_vno_value(cand_vno)
-                cand_clean_narr = re.sub(r'\s+', ' ', (cand_narr or "").strip().lower())
+                cand_clean_vno = clean_vno_str(cand_vno)
+                cand_is_generic = (not cand_clean_vno) or cand_bs == "Day Book"
 
-                # If either side is synthetic/auto-generated, or clean invoice numbers match, it is a duplicate!
-                if incoming_is_synthetic or cand_is_synthetic or clean_incoming_vno == cand_clean_vno:
-                    cross_match_id = cand_id
+                # 1. Clean voucher numbers match exactly
+                if clean_incoming_vno and cand_clean_vno and clean_incoming_vno == cand_clean_vno:
+                    matched_id = cand_id
                     break
-                elif not clean_incoming_vno or not cand_clean_vno:
-                    cross_match_id = cand_id
+                # 2. Cross-ledger match: one is generic Day Book and the other is specialized book, or voucher types match
+                elif (incoming_is_generic or cand_is_generic) and (vch_type.lower() == (cand_vtype or '').lower()):
+                    matched_id = cand_id
+                    break
+                # 3. Voucher name/number in narration
+                elif clean_incoming_vno and clean_incoming_vno in (cand_narr or '').lower():
+                    matched_id = cand_id
+                    break
+                elif cand_clean_vno and cand_clean_vno in (v.get("narration") or '').lower():
+                    matched_id = cand_id
+                    break
+                # 4. Both generic/synthetic with no specific invoice numbers
+                elif not clean_incoming_vno and not cand_clean_vno:
+                    matched_id = cand_id
                     break
 
-            if cross_match_id:
-                claimed_cross_ids.add(cross_match_id)
+            if matched_id:
+                claimed_cross_ids.add(matched_id)
                 skipped += 1
                 incoming_narration = (v.get("narration") or "").strip()
                 if incoming_narration:
                     cur.execute(
                         "UPDATE vouchers SET narration = ? WHERE id = ? AND (narration IS NULL OR narration = '')",
-                        (incoming_narration, cross_match_id)
+                        (incoming_narration, matched_id)
                     )
                 if clean_incoming_vno:
                     cur.execute(
                         "UPDATE vouchers SET voucher_no = ? WHERE id = ? AND (voucher_no LIKE 'DB-%' OR voucher_no LIKE '%-%' OR voucher_no = '')",
-                        (vch_no, cross_match_id)
+                        (vch_no, matched_id)
                     )
                 continue
 
@@ -2101,19 +2111,8 @@ def find_duplicate_voucher_candidates(party_id: str | None = None, conn=None) ->
         if not s:
             return ""
         c = re.sub(r'\(optional\)', '', str(s), flags=re.IGNORECASE).strip()
-        if re.match(r'^(db|hdfc|yes|cash|khan|jv)\s*[-_:]\s*', c, flags=re.IGNORECASE):
-            return ""
-        if any(c.lower().startswith(p) for p in ('aug ', 'spt ', 'oct ', 'nov ', 'dec ', 'jan ', 'feb ', 'mar ', 'apr ', 'may ', 'jun ', 'jul ')):
-            return ""
+        c = re.sub(r'^(db|hdfc|yes|cash|khan|jv)\s*[-_:]\s*', '', c, flags=re.IGNORECASE).strip()
         return c.lower()
-
-    def is_invoice_no(s):
-        c = clean_vno_str(s)
-        if not c:
-            return False
-        if '@' in c or any(c.startswith(p) for p in ('aug ', 'spt ', 'oct ', 'nov ', 'dec ', 'jan ', 'feb ', 'mar ', 'apr ', 'may ', 'jun ', 'jul ')):
-            return False
-        return True
 
     should_close = False
     if conn is None:
@@ -2143,7 +2142,7 @@ def find_duplicate_voucher_candidates(party_id: str | None = None, conn=None) ->
         for v in all_vchs:
             vid, pid, pname, dt, vt, vno, dr, cr, narr, bs, fsha, cat = v
             cvno = clean_vno_str(vno)
-            if not is_invoice_no(vno):
+            if not cvno:
                 continue
             # Amount MUST match!
             group_key = (pid, dt, vt, cvno, dr, cr)

@@ -496,6 +496,7 @@ def parse_accounting_workbook(
 
     vouchers = []
     skipped_count = 0
+    occurrence_counter: dict[Any, int] = {}
 
     for r in range(header_row_idx + 1, ws.max_row + 1):
         date_cell = ws.cell(r, col_map["date"]).value
@@ -657,21 +658,11 @@ def parse_accounting_workbook(
         # Format date as YYYY-MM-DD
         vch_date = normalize_date_str(date_cell)
 
-        # Deterministic unique hash ID for idempotency:
-        # If a real invoice/voucher_no is present (not generic DB-* and not a discount formula with @ or month prefixes),
-        # do not tie it to row number 'r', so that identical vouchers in re-uploaded Excel sheets produce identical IDs.
-        # Multi-row discount entries (e.g. 'SPT QD ST 91250@.75') MUST include 'r' so all lines are preserved!
         clean_vno_str = re.sub(r'\(optional\)', '', str(vch_no or ''), flags=re.IGNORECASE).strip().lower()
-        is_real_inv = (
-            clean_vno_str 
-            and not clean_vno_str.startswith("db-") 
-            and '@' not in clean_vno_str 
-            and not any(clean_vno_str.startswith(p) for p in ('aug ', 'spt ', 'oct ', 'nov ', 'dec ', 'jan ', 'feb ', 'mar ', 'apr ', 'may ', 'jun ', 'jul '))
-        )
-        if is_real_inv:
-            hash_src = f"{vch_date}:{vch_type}:{clean_vno_str}:{party_name.strip().lower()}:{debit_paise}:{credit_paise}"
-        else:
-            hash_src = f"{book_source}:{r}:{vch_date}:{vch_type}:{vch_no}:{party_name}:{debit_paise}:{credit_paise}:{d_qty or c_qty}"
+        clean_pname = party_name.strip().lower()
+        occ_key = (vch_date, vch_type, clean_vno_str, clean_pname, debit_paise, credit_paise)
+        occ_idx = occurrence_counter[occ_key] = occurrence_counter.get(occ_key, 0) + 1
+        hash_src = f"{vch_date}:{vch_type}:{clean_vno_str}:{clean_pname}:{debit_paise}:{credit_paise}:{occ_idx}"
         vch_id = f"VCH-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:16]}"
 
         vouchers.append({
@@ -847,6 +838,7 @@ def parse_journal_register_workbook(filepath: str, file_sha256: str | None = Non
             return 0.0
 
     vouchers = []
+    jv_occ_counter: dict[Any, int] = {}
     for tx in tx_blocks:
         r0, v0 = tx[0]
         date_val = v0[0]
@@ -872,12 +864,11 @@ def parse_journal_register_workbook(filepath: str, file_sha256: str | None = Non
             c_names = [c[1] for c in credits]
             narration = f"To {', '.join(c_names)} {vch_no}".strip() if c_names else vch_no
             clean_jv_no = re.sub(r'\(optional\)', '', str(vch_no or ''), flags=re.IGNORECASE).strip().lower()
-            if clean_jv_no and not clean_jv_no.startswith("jv-"):
-                hash_src = f"JV-DR:{vch_date}:{deb_party.strip().lower()}:{round(dr*100)}:{clean_jv_no}"
-                vch_id = f"JV-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:16]}"
-            else:
-                hash_src = f"JV-DR:{r}:{vch_date}:{deb_party}:{round(dr*100)}:{vch_no}"
-                vch_id = f"JV-{r}-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:10]}"
+            clean_pname = deb_party.strip().lower()
+            occ_key = ("JV-DR", vch_date, clean_jv_no, clean_pname, round(dr * 100))
+            occ_idx = jv_occ_counter[occ_key] = jv_occ_counter.get(occ_key, 0) + 1
+            hash_src = f"JV-DR:{vch_date}:{clean_jv_no}:{clean_pname}:{round(dr*100)}:{occ_idx}"
+            vch_id = f"JV-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:16]}"
             vouchers.append({
                 "id": vch_id,
                 "voucherNo": vch_no or f"JV-{r}",
@@ -899,12 +890,11 @@ def parse_journal_register_workbook(filepath: str, file_sha256: str | None = Non
             d_names = [d[1] for d in debits]
             narration = f"By {', '.join(d_names)} {vch_no}".strip() if d_names else vch_no
             clean_jv_no = re.sub(r'\(optional\)', '', str(vch_no or ''), flags=re.IGNORECASE).strip().lower()
-            if clean_jv_no and not clean_jv_no.startswith("jv-"):
-                hash_src = f"JV-CR:{vch_date}:{cred_party.strip().lower()}:{round(cr*100)}:{clean_jv_no}"
-                vch_id = f"JV-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:16]}"
-            else:
-                hash_src = f"JV-CR:{r}:{vch_date}:{cred_party}:{round(cr*100)}:{vch_no}"
-                vch_id = f"JV-{r}-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:10]}"
+            clean_pname = cred_party.strip().lower()
+            occ_key = ("JV-CR", vch_date, clean_jv_no, clean_pname, round(cr * 100))
+            occ_idx = jv_occ_counter[occ_key] = jv_occ_counter.get(occ_key, 0) + 1
+            hash_src = f"JV-CR:{vch_date}:{clean_jv_no}:{clean_pname}:{round(cr*100)}:{occ_idx}"
+            vch_id = f"JV-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:16]}"
             vouchers.append({
                 "id": vch_id,
                 "voucherNo": vch_no or f"JV-{r}",
@@ -1027,6 +1017,7 @@ def parse_bank_workbook(
         period_text = datetime.now().strftime("%B %Y")
 
     vouchers = []
+    bank_occ_counter: dict[Any, int] = {}
     cur_parent = None
     opening_balance_paise = 0
 
@@ -1127,10 +1118,10 @@ def parse_bank_workbook(
             credit_paise = round(p_cr * 100)
 
             clean_bnk_vno = re.sub(r'\(optional\)', '', str(vno or ''), flags=re.IGNORECASE).strip().lower()
-            if clean_bnk_vno and not clean_bnk_vno.startswith(('hdfc-', 'yes-', 'cash-')):
-                hash_src = f"{bank_source}:{vch_date}:{v_type_assigned}:{clean_bnk_vno}:{part.strip().lower()}:{debit_paise}:{credit_paise}"
-            else:
-                hash_src = f"{bank_source}:{r}:{vch_date}:{v_type_assigned}:{vno}:{part}:{debit_paise}:{credit_paise}"
+            clean_part = part.strip().lower()
+            occ_key = (vch_date, v_type_assigned, clean_bnk_vno, clean_part, debit_paise, credit_paise)
+            occ_idx = bank_occ_counter[occ_key] = bank_occ_counter.get(occ_key, 0) + 1
+            hash_src = f"{vch_date}:{v_type_assigned}:{clean_bnk_vno}:{clean_part}:{debit_paise}:{credit_paise}:{occ_idx}"
             vch_id = f"BNK-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:16]}"
 
             vouchers.append({
