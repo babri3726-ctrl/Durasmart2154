@@ -1097,40 +1097,43 @@ def apply_single_party_ledger(party_id: str, filepath_or_bytes: str | bytes, fil
             cr_p = v.get("creditPaise", 0)
             narr = v.get("narration", "")
 
-            # 1. Search for an unclaimed existing voucher that matches party, date, type, voucher_no, AND EXACT AMOUNT
+            # 1. Search for an unclaimed existing voucher that matches party, date, voucher_no, AND EXACT AMOUNT
             matched_id = None
-            if v_no and not str(v_no).lower().startswith("db-"):
+            if v_no and not is_synthetic_vno(v_no):
                 cur.execute(
                     """
                     SELECT id FROM vouchers 
-                    WHERE party_id = ? AND voucher_date = ? AND LOWER(voucher_type) = LOWER(?) 
-                      AND voucher_no = ? AND debit_paise = ? AND credit_paise = ?
+                    WHERE party_id = ? AND voucher_date = ? 
+                      AND (voucher_no = ? OR LOWER(TRIM(voucher_no)) = LOWER(TRIM(?)))
+                      AND debit_paise = ? AND credit_paise = ?
                     ORDER BY id
                     """,
-                    (party_id, v_date, v_type, v_no, dr_p, cr_p)
+                    (party_id, v_date, v_no, v_no, dr_p, cr_p)
                 )
                 for row in cur.fetchall():
                     if row[0] not in claimed_existing_ids:
                         matched_id = row[0]
                         break
 
-            # 2. If not found by exact voucher_no, search for an unclaimed synthetic/temporary voucher with same date, type & exact amount
+            # 2. If not found by exact voucher_no, search for an unclaimed synthetic/temporary voucher with same date, normalized type & exact amount
             if not matched_id and (dr_p > 0 or cr_p > 0):
+                norm_vtype = normalize_vch_type(v_type)
                 cur.execute(
                     """
-                    SELECT id, voucher_no FROM vouchers 
-                    WHERE party_id = ? AND voucher_date = ? AND LOWER(voucher_type) = LOWER(?) 
+                    SELECT id, voucher_no, voucher_type FROM vouchers 
+                    WHERE party_id = ? AND voucher_date = ? 
                       AND debit_paise = ? AND credit_paise = ?
                     ORDER BY id
                     """,
-                    (party_id, v_date, v_type, dr_p, cr_p)
+                    (party_id, v_date, dr_p, cr_p)
                 )
                 for row in cur.fetchall():
-                    cand_id, cand_vno = row
+                    cand_id, cand_vno, cand_vt = row
                     if cand_id not in claimed_existing_ids:
-                        if not cand_vno or str(cand_vno).lower().startswith("db-") or cand_vno == v_no:
-                            matched_id = cand_id
-                            break
+                        if normalize_vch_type(cand_vt) == norm_vtype:
+                            if not cand_vno or is_synthetic_vno(cand_vno) or clean_real_vno_str(cand_vno) == clean_real_vno_str(v_no):
+                                matched_id = cand_id
+                                break
 
             if matched_id:
                 claimed_existing_ids.add(matched_id)
@@ -1138,11 +1141,12 @@ def apply_single_party_ledger(party_id: str, filepath_or_bytes: str | bytes, fil
                     """
                     UPDATE vouchers 
                     SET voucher_no = COALESCE(NULLIF(?, ''), voucher_no),
+                        voucher_type = ?,
                         debit_paise = ?, credit_paise = ?, narration = COALESCE(NULLIF(?, ''), narration),
-                        book_source = 'Authoritative Tally Ledger', file_sha256 = ?
+                        book_source = 'Customer Ledger: ' || ?, file_sha256 = ?
                     WHERE id = ?
                     """,
-                    (v_no, dr_p, cr_p, narr, f_sha, matched_id)
+                    (v_no, v_type, dr_p, cr_p, narr, party_name, f_sha, matched_id)
                 )
             else:
                 new_vid = v.get("id") or f"VCH-AUTH-{uuid.uuid4().hex[:12]}"
@@ -1783,24 +1787,47 @@ def clean_real_vno_str(vno: str | None) -> str:
     s_clean = re.sub(r'^(db|hdfc|yes|cash|khan|jv)\s*[-_:]\s*', '', s_clean, flags=re.IGNORECASE).strip()
     return s_clean.lower()
 
+def normalize_vch_type(vt: str | None) -> str:
+    """
+    Normalizes voucher type for cross-ledger alignment:
+    In Tally, Day Book records adjustments as 'Journal' or 'JV', while Party Ledgers classify
+    the exact same transaction as 'Credit Note' (or 'Debit Note').
+    Treats adjustment credit types as equivalent so cross-book duplicates are recognized.
+    """
+    if not vt:
+        return ""
+    v = vt.strip().lower()
+    if v in ("credit note", "credit_note", "journal", "jv", "discount"):
+        return "credit_adjustment"
+    if v in ("debit note", "debit_note"):
+        return "debit_adjustment"
+    return v
+
 def deduplicate_vouchers_for_party(vouchers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     Applies authoritative deduplication on a party's vouchers:
-    1. If real voucher number exists: match by (date, type, clean_real_vno, debit, credit).
-    2. If voucher number is synthetic/missing: match strictly by (date, type, debit, credit) across all sources.
-    3. Retains single copy, prioritizing specialized books or richer narrations.
+    1. If real voucher number exists: match by (date, clean_real_vno, debit, credit).
+       (Credit Note vs Journal on the same date/number/amount are recognized as the same transaction).
+    2. If voucher number is synthetic/missing: match strictly by (date, normalize_vch_type(type), debit, credit).
+    3. Retains single copy, prioritizing customer ledger, specialized credit note, or richer narrations.
     """
     def sort_key(v: dict[str, Any]) -> int:
-        bs = v.get("book_source") or ""
+        bs = (v.get("book_source") or "").lower()
         vno = clean_real_vno_str(v.get("voucher_no"))
+        vt = (v.get("voucher_type") or "").lower()
         narr = (v.get("narration") or "").strip()
+        score = 0
+        if "customer ledger" in bs or "authoritative" in bs:
+            score += 100
+        if vt in ("credit note", "debit note"):
+            score += 80
+        if "discount" in bs or "round off" in bs:
+            score += 60
         if vno:
-            return 0
-        if bs != "Day Book" and narr:
-            return 1
+            score += 40
         if narr:
-            return 2
-        return 3
+            score += min(len(narr), 20)
+        return -score  # Higher score sorts first
 
     sorted_v = sorted(vouchers, key=sort_key)
 
@@ -1811,18 +1838,20 @@ def deduplicate_vouchers_for_party(vouchers: list[dict[str, Any]]) -> list[dict[
     for v in sorted_v:
         vno_real = clean_real_vno_str(v.get("voucher_no"))
         vt = (v.get("voucher_type") or "").lower()
+        norm_vt = normalize_vch_type(vt)
         deb = v.get("debit_paise") or 0
         cred = v.get("credit_paise") or 0
         vdate = str(v.get("voucher_date") or "")
 
         if vno_real:
-            v_key = (vdate, vt, vno_real, deb, cred)
+            # Same date, real voucher number, debit, credit -> exact duplicate across books
+            v_key = (vdate, vno_real, deb, cred)
             if v_key in seen_real_vno:
                 continue
             seen_real_vno.add(v_key)
         else:
-            # Synthetic / missing voucher number: Strict match by (date, type, deb, cred)
-            gen_key = (vdate, vt, deb, cred)
+            # Synthetic / missing voucher number: match by (date, normalized_type, deb, cred)
+            gen_key = (vdate, norm_vt, deb, cred)
             if gen_key in seen_generic:
                 continue
             seen_generic.add(gen_key)
@@ -1930,32 +1959,36 @@ def should_skip_voucher(cur, party_id: str, vch_date: str, vch_no: str | None, d
     """
     Strict 2-Tier Deduplication Rule:
     1. If real Voucher No exists: Match by (party_id/name, vch_date, real_vno, debit_paise, credit_paise).
-    2. If Voucher No is missing or synthetic: Match strictly by (party_id/name, vch_date, vch_type, debit_paise, credit_paise).
+    2. If Voucher No is missing or synthetic: Match by (party_id/name, vch_date, normalized_vch_type, debit_paise, credit_paise).
     """
     clean_vno = clean_real_vno_str(vch_no)
+    norm_vt = normalize_vch_type(vch_type)
 
     if clean_vno:
         cur.execute("""
             SELECT id FROM vouchers
             WHERE (party_id = ? OR LOWER(TRIM(party_name)) = LOWER(TRIM(?)))
               AND voucher_date = ?
-              AND LOWER(TRIM(voucher_no)) = ?
+              AND (LOWER(TRIM(voucher_no)) = ? OR LOWER(TRIM(voucher_no)) = LOWER(TRIM(?)))
               AND debit_paise = ?
               AND credit_paise = ?
             LIMIT 1
-        """, (party_id, party_name, vch_date, clean_vno, debit_paise, credit_paise))
+        """, (party_id, party_name, vch_date, clean_vno, vch_no or "", debit_paise, credit_paise))
+        if cur.fetchone() is not None:
+            return True
     else:
         cur.execute("""
-            SELECT id FROM vouchers
+            SELECT id, voucher_type FROM vouchers
             WHERE (party_id = ? OR LOWER(TRIM(party_name)) = LOWER(TRIM(?)))
               AND voucher_date = ?
-              AND LOWER(TRIM(voucher_type)) = LOWER(TRIM(?))
               AND debit_paise = ?
               AND credit_paise = ?
-            LIMIT 1
-        """, (party_id, party_name, vch_date, vch_type, debit_paise, credit_paise))
+        """, (party_id, party_name, vch_date, debit_paise, credit_paise))
+        for row in cur.fetchall():
+            if normalize_vch_type(row[1]) == norm_vt:
+                return True
 
-    return cur.fetchone() is not None
+    return False
 
 def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> dict[str, Any]:
     """Saves a batch of vouchers with idempotent deduplication and updates party balances."""
@@ -2025,12 +2058,12 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
                 if clean_incoming_vno and cand_clean_vno and clean_incoming_vno == cand_clean_vno:
                     matched_id = cand_id
                     break
-                # 2. Both generic/synthetic with matching voucher type
-                elif incoming_is_generic and cand_is_generic and (vch_type.lower() == (cand_vtype or '').lower()):
+                # 2. Both generic/synthetic with matching normalized voucher type
+                elif incoming_is_generic and cand_is_generic and (normalize_vch_type(vch_type) == normalize_vch_type(cand_vtype)):
                     matched_id = cand_id
                     break
-                # 3. Cross-ledger match: one is generic Day Book and the other is specialized book, or voucher types match
-                elif (incoming_is_generic or cand_is_generic) and (vch_type.lower() == (cand_vtype or '').lower()):
+                # 3. Cross-ledger match: one is generic Day Book and the other is specialized book, or normalized voucher types match
+                elif (incoming_is_generic or cand_is_generic) and (normalize_vch_type(vch_type) == normalize_vch_type(cand_vtype)):
                     matched_id = cand_id
                     break
                 # 4. Voucher name/number in narration
@@ -2140,15 +2173,16 @@ def find_duplicate_voucher_candidates(party_id: str | None = None, conn=None) ->
             """)
         all_vchs = cur.fetchall()
 
-        # Group 1: Exact Match on (party_id, voucher_date, voucher_type, voucher_no, debit_paise, credit_paise)
-        # Note: Both debit_paise and credit_paise MUST MATCH! If amounts differ, NEVER group as duplicates.
+        # Group 1: Match on real voucher number OR normalized type
         grouped_candidates = {}
         for v in all_vchs:
             vid, pid, pname, dt, vt, vno, dr, cr, narr, bs, fsha, cat = v
             cvno = clean_real_vno_str(vno)
-            key_vno = cvno if cvno else "SYNTHETIC"
-            # Amount MUST match!
-            group_key = (pid, dt, vt, key_vno, dr, cr)
+            norm_vt = normalize_vch_type(vt)
+            if cvno:
+                group_key = (pid, dt, "REAL", cvno, dr, cr)
+            else:
+                group_key = (pid, dt, "SYNTHETIC", norm_vt, dr, cr)
             if group_key not in grouped_candidates:
                 grouped_candidates[group_key] = []
             grouped_candidates[group_key].append(v)
@@ -2168,7 +2202,25 @@ def find_duplicate_voucher_candidates(party_id: str | None = None, conn=None) ->
 
         for gkey, v_list in grouped_candidates.items():
             if len(v_list) > 1:
-                orig = v_list[0]
+                def v_priority(x):
+                    x_vid, x_pid, x_pname, x_dt, x_vt, x_vno, x_dr, x_cr, x_narr, x_bs, x_fsha, x_cat = x
+                    bs_low = (x_bs or "").lower()
+                    vt_low = (x_vt or "").lower()
+                    score = 0
+                    if "customer ledger" in bs_low or "authoritative" in bs_low:
+                        score += 100
+                    if vt_low in ("credit note", "debit note"):
+                        score += 80
+                    if "discount" in bs_low or "round off" in bs_low:
+                        score += 60
+                    if not is_synthetic_vno(x_vno):
+                        score += 40
+                    if x_narr:
+                        score += min(len(x_narr), 20)
+                    return score
+
+                sorted_candidates = sorted(v_list, key=v_priority, reverse=True)
+                orig = sorted_candidates[0]
                 party_id = orig[1]
 
                 # Closing Balance Verification Guardrail
@@ -2199,7 +2251,7 @@ def find_duplicate_voucher_candidates(party_id: str | None = None, conn=None) ->
                         diff_improvement = round((abs(diff_now) - abs(diff_after)) / 100.0, 2)
 
                 dups = []
-                for d in v_list[1:]:
+                for d in sorted_candidates[1:]:
                     if d[0] not in seen_dup_vids:
                         seen_dup_vids.add(d[0])
                         dups.append({
@@ -2358,11 +2410,15 @@ def deduplicate_all_vouchers(approved_voucher_ids: list[str] | None = None, conn
             conn.close()
 
 
-def clean_existing_synthetic_duplicate_vouchers(conn=None) -> dict[str, Any]:
+def clean_existing_duplicate_vouchers(conn=None) -> dict[str, Any]:
     """
-    Automatically detects and deletes duplicate vouchers that have synthetic or missing voucher numbers
-    and share the exact same party_id, voucher_date, voucher_type, debit_paise, credit_paise.
-    Keeps 1 copy per group (prioritizing specialized books or richer narrations).
+    Authoritative cross-ledger deduplication:
+    Detects and removes duplicate vouchers across Day Book, Discount Register, Round Off,
+    and Party Ledgers.
+    1. If real voucher number exists: matches by (party_id, voucher_date, clean_real_vno, debit_paise, credit_paise).
+       Recognizes Credit Note vs Journal cross-book exports as the same transaction.
+    2. If voucher number is synthetic or missing: matches by (party_id, voucher_date, normalize_vch_type(voucher_type), debit_paise, credit_paise).
+    Keeps 1 authoritative copy per group, prioritizing Customer Ledger / Credit Note / specific registers / richer narrations.
     Recomputes party balances for all affected parties.
     """
     should_close = False
@@ -2382,26 +2438,37 @@ def clean_existing_synthetic_duplicate_vouchers(conn=None) -> dict[str, Any]:
         groups: dict[tuple, list] = {}
         for r in all_vchs:
             vid, pid, dt, vt, vno, dr, cr, narr, bs = r
-            if is_synthetic_vno(vno):
-                key = (pid, dt, vt, dr, cr)
-                groups.setdefault(key, []).append(r)
+            clean_vno = clean_real_vno_str(vno)
+            norm_vt = normalize_vch_type(vt)
+            if clean_vno:
+                key = (pid, dt, clean_vno, dr, cr)
+            else:
+                key = (pid, dt, norm_vt, dr, cr)
+            groups.setdefault(key, []).append(r)
 
         deleted_ids = []
         affected_parties = set()
 
         for key, vlist in groups.items():
             if len(vlist) > 1:
-                def v_rank(v):
-                    bs = v[8] or ""
-                    narr = (v[7] or "").strip()
+                def v_priority(v):
+                    vid, pid, dt, vt, vno, dr, cr, narr, bs = v
+                    bs_low = (bs or "").lower()
+                    vt_low = (vt or "").lower()
                     score = 0
-                    if bs == "Day Book":
-                        score += 2
-                    if not narr:
-                        score += 1
+                    if "customer ledger" in bs_low or "authoritative" in bs_low:
+                        score += 100
+                    if vt_low in ("credit note", "debit note"):
+                        score += 80
+                    if "discount" in bs_low or "round off" in bs_low:
+                        score += 60
+                    if not is_synthetic_vno(vno):
+                        score += 40
+                    if narr:
+                        score += min(len(narr), 20)
                     return score
 
-                sorted_v = sorted(vlist, key=v_rank)
+                sorted_v = sorted(vlist, key=v_priority, reverse=True)
                 for v in sorted_v[1:]:
                     deleted_ids.append(v[0])
                     affected_parties.add(v[1])
@@ -2416,11 +2483,15 @@ def clean_existing_synthetic_duplicate_vouchers(conn=None) -> dict[str, Any]:
             "status": "success",
             "deletedCount": len(deleted_ids),
             "affectedPartiesCount": len(affected_parties),
-            "message": f"Successfully cleaned {len(deleted_ids)} duplicate synthetic vouchers across {len(affected_parties)} parties."
+            "message": f"Successfully cleaned {len(deleted_ids)} duplicate vouchers across {len(affected_parties)} parties."
         }
     finally:
         if should_close:
             conn.close()
+
+def clean_existing_synthetic_duplicate_vouchers(conn=None) -> dict[str, Any]:
+    """Backward compatibility alias for clean_existing_duplicate_vouchers."""
+    return clean_existing_duplicate_vouchers(conn)
 
 def reconcile_adjustment_vouchers(
     vouchers: list[dict[str, Any]],

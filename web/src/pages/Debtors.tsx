@@ -566,16 +566,32 @@ function DebtorLedgerModal({ debtor, onClose }: { debtor: ServerDebtor; onClose:
   };
 
   const uniqueVouchers = useMemo(() => {
-    // Sort so specialized vouchers come first, generic Day Book comes last
+    // Sort so authoritative/customer ledger/specialized vouchers come first, generic Day Book comes last
+    const getScore = (v: ServerVoucher, vno: string) => {
+      const bs = (v.book_source || '').toLowerCase();
+      const vt = (v.voucher_type || '').toLowerCase();
+      const narr = (v.narration || '').trim();
+      let sc = 0;
+      if (bs.includes('customer ledger') || bs.includes('authoritative')) sc += 100;
+      if (vt === 'credit note' || vt === 'debit note') sc += 80;
+      if (bs.includes('discount') || bs.includes('round off')) sc += 60;
+      if (vno) sc += 40;
+      if (narr) sc += Math.min(narr.length, 20);
+      return sc;
+    };
+
     const sorted = [...vouchers].sort((a, b) => {
       const aNo = cleanVnoStr(a.voucher_no);
       const bNo = cleanVnoStr(b.voucher_no);
-      const aIsGeneric = (a.book_source === 'Day Book') && !aNo;
-      const bIsGeneric = (b.book_source === 'Day Book') && !bNo;
-      if (aIsGeneric && !bIsGeneric) return 1;
-      if (!aIsGeneric && bIsGeneric) return -1;
-      return 0;
+      return getScore(b, bNo) - getScore(a, aNo);
     });
+
+    const normVt = (typeStr: string) => {
+      const t = (typeStr || '').trim().toLowerCase();
+      if (t === 'credit note' || t === 'credit_note' || t === 'journal' || t === 'jv' || t === 'discount') return 'credit_adj';
+      if (t === 'debit note' || t === 'debit_note') return 'debit_adj';
+      return t;
+    };
 
     const seenVouchers = new Set<string>();
     const seenGenericMatch = new Set<string>();
@@ -592,21 +608,22 @@ function DebtorLedgerModal({ debtor, onClose }: { debtor: ServerDebtor; onClose:
       const narr = (v.narration || '').trim().toLowerCase();
 
       // Rule 2: Same amount, date, voucher name (clean voucher number)
+      // Recognizes Credit Note vs Journal cross-ledger duplicates with same number/date/amount
       if (vnoClean) {
-        const vKey = `${vdate}:${vt}:${vnoClean}:${deb}:${cred}`;
+        const vKey = `${vdate}:${vnoClean}:${deb}:${cred}`;
         if (seenVouchers.has(vKey)) continue;
         seenVouchers.add(vKey);
       }
 
       // Cross-book generic match: if specialized entry exists for same date/type/amount, skip generic Day Book
-      const genericKey = `${vdate}:${vt}:${deb}:${cred}`;
+      const genericKey = `${vdate}:${normVt(vt)}:${deb}:${cred}`;
       const isGenericDb = (bs === 'Day Book') && !vnoClean;
       if (isGenericDb && seenGenericMatch.has(genericKey)) {
         continue;
       }
 
       // Exact full content match
-      const contentKey = `${vdate}:${vt}:${vnoClean}:${deb}:${cred}:${bs}:${narr}`;
+      const contentKey = `${vdate}:${normVt(vt)}:${vnoClean}:${deb}:${cred}:${bs}:${narr}`;
       if (seenContent.has(contentKey)) continue;
       seenContent.add(contentKey);
 

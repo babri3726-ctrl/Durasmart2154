@@ -254,3 +254,41 @@ def test_master_balances_upsert_updates_existing_debtor():
     assert row2["reconciliation_status"] == "verified"
 
 
+def test_credit_note_and_journal_cross_book_equivalence_deduplication():
+    """
+    Test that when an adjustment voucher is recorded as Credit Note in customer ledger
+    and as Journal in Daybook with the same date, voucher number, and amount,
+    the deduplication engine recognizes them as the same transaction and keeps Credit Note.
+    """
+    vouchers = [
+        {
+            "id": "VCH-TEST-CN-001",
+            "voucherNo": "CN/26-27/679",
+            "voucherType": "Credit Note",
+            "voucherDate": "2026-06-08",
+            "partyName": "DEDUP TEST ENTERPRISES",
+            "debitPaise": 0,
+            "creditPaise": 3548300,
+            "bookSource": "Customer Ledger: DEDUP TEST ENTERPRISES",
+            "narration": "By Sales Dura"
+        },
+        {
+            "id": "VCH-TEST-JV-001",
+            "voucherNo": "CN/26-27/679",
+            "voucherType": "Journal",
+            "voucherDate": "2026-06-08",
+            "partyName": "DEDUP TEST ENTERPRISES",
+            "debitPaise": 0,
+            "creditPaise": 3548300,
+            "bookSource": "Day Book",
+            "narration": "By Sales Dura"
+        }
+    ]
+
+    deduped = db.deduplicate_vouchers_for_party(vouchers)
+    assert len(deduped) == 1
+    assert deduped[0]["id"] == "VCH-TEST-CN-001"
+    assert deduped[0]["voucherType"] == "Credit Note"
+
+
+
