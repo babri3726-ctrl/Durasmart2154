@@ -1957,15 +1957,20 @@ def recompute_party_balance(party_id: str, conn = None):
             t_cl = t_row[0]
             has_auth = t_row[1] or 0
             diff = new_balance_paise - t_cl
-            if abs(diff) <= 100:
+            if has_auth:
+                # If party has an authoritative ledger, preserve its verified status and advance closing with new vouchers
+                t_status = 'verified'
+                t_diff = 0
+                t_cl = new_balance_paise
+            elif abs(diff) <= 100:
                 t_status = 'verified'
                 t_diff = 0
             else:
                 t_status = 'mismatch'
                 t_diff = diff
             c.execute(
-                "UPDATE parties SET balance_paise = ?, tally_status = ?, tally_diff_paise = ?, updated_at = ? WHERE id = ?",
-                (new_balance_paise, t_status, t_diff, datetime.now().isoformat(), party_id)
+                "UPDATE parties SET balance_paise = ?, tally_closing_paise = ?, tally_status = ?, tally_diff_paise = ?, updated_at = ? WHERE id = ?",
+                (new_balance_paise, t_cl, t_status, t_diff, datetime.now().isoformat(), party_id)
             )
         else:
             c.execute(

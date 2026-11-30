@@ -361,6 +361,48 @@ def test_distinct_discount_vouchers_with_rates_not_dropped():
     total_credit = sum(v["credit_paise"] for v in deduped)
     assert total_credit == 16235200, "Both 81,176 credits must be preserved"
 
+def test_upload_daybook_after_authoritative_ledger_preserves_verified_status():
+    """When a party is verified via authoritative ledger, uploading subsequent daybook entries preserves verified status."""
+    test_pid = "DEBTOR-TEST-AUTH-001"
+    with db.get_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO parties 
+            (id, name, state, balance_paise, tally_closing_paise, tally_status, tally_diff_paise, has_authoritative_ledger, party_type)
+            VALUES (?, ?, 'Punjab', ?, ?, 'verified', 0, 1, 'customer')
+        """, (test_pid, "TEST AUTHORITATIVE PARTY", 10000000, 10000000))
+        conn.execute("""
+            INSERT OR REPLACE INTO opening_balances (customer_id, amount_paise, direction, source, as_of, created_at)
+            VALUES (?, 10000000, 'debit', 'trial balance', '2026-04-01', '2026-04-01T00:00:00')
+        """, (test_pid,))
+        conn.commit()
+
+    # Daybook upload containing a new sale for this party
+    daybook_batch = [{
+        "id": "VCH-TEST-DB-NEW-001",
+        "voucherNo": "DB-9901",
+        "voucherType": "Sales",
+        "voucherDate": "2026-11-28",
+        "partyName": "TEST AUTHORITATIVE PARTY",
+        "partyId": test_pid,
+        "debitPaise": 500000,
+        "creditPaise": 0,
+        "bookSource": "Day Book"
+    }]
+    res = db.save_vouchers_batch(daybook_batch, file_sha="test_sha_auth_db")
+    assert res["insertedCount"] == 1
+
+    # Re-verify party status is STILL 'verified' and diff is 0
+    with db.get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT balance_paise, tally_closing_paise, tally_status, tally_diff_paise, has_authoritative_ledger FROM parties WHERE id = ?", (test_pid,))
+        p = cur.fetchone()
+        assert p["has_authoritative_ledger"] == 1
+        assert p["tally_status"] == "verified", "Party with authoritative ledger must stay verified after Day Book upload!"
+        assert p["tally_diff_paise"] == 0
+        assert p["balance_paise"] == 10500000
+        assert p["tally_closing_paise"] == 10500000
+
+
 
 
 
