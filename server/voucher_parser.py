@@ -228,6 +228,7 @@ def parse_accounting_workbook(
             "total", "grand total", "(cancelled)", "opening balance"
         }
 
+        db_occ_counter: dict[Any, int] = {}
         vouchers = []
         for tx in tx_blocks:
             r0, row0 = tx[0]
@@ -248,11 +249,14 @@ def parse_accounting_workbook(
 
             def make_vch_id(r, vdate, vtype, vno, pname, dr_p, cr_p):
                 clean_vno = re.sub(r'\(optional\)', '', str(vno or ''), flags=re.IGNORECASE).strip().lower()
+                clean_pname = pname.strip().lower()
+                occ_key = (vdate, vtype, clean_vno, clean_pname, dr_p, cr_p)
+                occ_idx = db_occ_counter[occ_key] = db_occ_counter.get(occ_key, 0) + 1
                 is_real = clean_vno and not clean_vno.startswith("db-")
                 if is_real:
-                    h_src = f"{vdate}:{vtype}:{clean_vno}:{pname.strip().lower()}:{dr_p}:{cr_p}"
+                    h_src = f"{vdate}:{vtype}:{clean_vno}:{clean_pname}:{dr_p}:{cr_p}:{occ_idx}"
                 else:
-                    h_src = f"Day Book:{r}:{vdate}:{vtype}:{vno}:{pname}:{dr_p}:{cr_p}"
+                    h_src = f"Day Book:{r}:{vdate}:{vtype}:{vno}:{clean_pname}:{dr_p}:{cr_p}:{occ_idx}"
                 return f"VCH-{hashlib.md5(h_src.encode('utf-8')).hexdigest()[:16]}"
 
             if vt_lower == "sales":
