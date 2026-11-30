@@ -1312,8 +1312,8 @@ def parse_debtor_balance_workbook(
             header_row = r
             break
 
-    op_dr_col, op_cr_col = 2, 3
-    cl_dr_col, cl_cr_col = 4, 5
+    op_dr_col, op_cr_col = None, None
+    cl_dr_col, cl_cr_col = None, None
     layout = "split_dr_cr"
     start_row = header_row + 1
 
@@ -1342,6 +1342,12 @@ def parse_debtor_balance_workbook(
                 else:
                     op_dr_col = c
                     op_cr_col = None
+
+    # Fallback to standard 4-column layout if neither opening nor closing was detected
+    if cl_dr_col is None and op_dr_col is None:
+        op_dr_col, op_cr_col = 2, 3
+        cl_dr_col, cl_cr_col = 4, 5
+        layout = "split_dr_cr"
 
     def to_float(val):
         if val is None:

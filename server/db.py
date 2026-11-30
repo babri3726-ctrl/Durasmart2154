@@ -879,59 +879,24 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                 t_cl = bm["closingPaise"]
                 t_op = bm["openingPaise"]
 
-                if restore_mismatched:
-                    status = "verified"
-                    diff_paise = 0
-                    final_bal_paise = t_cl
-                    exact_count += 1
-
-                    # Reconcile opening balance so: Opening + Net Vouchers - Direct Payments = t_cl
-                    cur.execute("SELECT COALESCE(SUM(debit_paise), 0) - COALESCE(SUM(credit_paise), 0) FROM vouchers WHERE party_id = ?", (cid,))
-                    v_net = cur.fetchone()[0] or 0
-                    cur.execute("SELECT COALESCE(SUM(amount_paise), 0) FROM payments WHERE customer_id = ? AND voided_at IS NULL", (cid,))
-                    p_net = cur.fetchone()[0] or 0
-                    needed_ob = t_cl - v_net + p_net
-                    ob_dir = "debit" if needed_ob >= 0 else "credit"
-
-                    cur.execute("DELETE FROM opening_balances WHERE customer_id = ?", (cid,))
-                    cur.execute("""
-                        INSERT INTO opening_balances (customer_id, as_of, amount_paise, direction, source, created_at)
-                        VALUES (?, '2026-04-01', ?, ?, 'debtor balance.xlsx', ?)
-                    """, (cid, abs(needed_ob), ob_dir, now_iso))
-
-                    cur.execute("""
-                        UPDATE parties
-                        SET balance_paise = ?,
-                            tally_closing_paise = ?,
-                            tally_opening_paise = ?,
-                            tally_status = 'verified',
-                            tally_diff_paise = 0,
-                            has_authoritative_ledger = 1,
-                            updated_at = ?
-                        WHERE id = ?
-                    """, (final_bal_paise, t_cl, t_op, now_iso, cid))
+                # Debtor Balance Benchmarking (Used strictly for matching/mismatching Tally closing balance)
+                # 1. Get active opening balance strictly from Trial Balance
+                cur.execute(
+                    """
+                    SELECT amount_paise, direction 
+                    FROM opening_balances 
+                    WHERE customer_id = ? 
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (cid,)
+                )
+                ob_row = cur.fetchone()
+                if ob_row:
+                    eff_ob = ob_row[0] if (ob_row[1] or "debit").lower() in ("debit", "owes") else -ob_row[0]
                 else:
-                    # Authoritative Tally Debtor Balance Import
-                    # 1. Update opening balance with official Tally 1-Apr-2026 opening balance strictly from debtor balance.xlsx
-                    cur.execute("DELETE FROM opening_balances WHERE customer_id = ?", (cid,))
-                    if t_op != 0:
-                        ob_dir = "debit" if t_op >= 0 else "credit"
-                        cur.execute("""
-                            INSERT INTO opening_balances (customer_id, as_of, amount_paise, direction, source, created_at)
-                            VALUES (?, '2026-04-01', ?, ?, 'debtor balance.xlsx', ?)
-                        """, (cid, abs(t_op), ob_dir, now_iso))
+                    eff_ob = 0
 
-                    # 2. Get active opening balance
-                    cur.execute("SELECT amount_paise, direction FROM opening_balances WHERE customer_id = ? ORDER BY id DESC LIMIT 1", (cid,))
-                    ob_row = cur.fetchone()
-                    if t_op != 0:
-                        eff_ob = t_op
-                    elif ob_row:
-                        eff_ob = ob_row[0] if (ob_row[1] or "debit").lower() in ("debit", "owes") else -ob_row[0]
-                    else:
-                        eff_ob = 0
-
-                    # 3. Get vouchers and payments
+                    # 2. Get vouchers and payments
                     cur.execute("SELECT COALESCE(SUM(debit_paise), 0) - COALESCE(SUM(credit_paise), 0), COUNT(*) FROM vouchers WHERE party_id = ?", (cid,))
                     v_net, v_cnt = cur.fetchone()
                     cur.execute("SELECT COALESCE(SUM(amount_paise), 0) FROM payments WHERE customer_id = ? AND voided_at IS NULL", (cid,))
@@ -961,13 +926,12 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                         UPDATE parties
                         SET balance_paise = ?,
                             tally_closing_paise = ?,
-                            tally_opening_paise = ?,
                             tally_status = ?,
                             tally_diff_paise = ?,
                             has_authoritative_ledger = ?,
                             updated_at = ?
                         WHERE id = ?
-                    """, (final_bal_paise, t_cl, t_op, status, diff_paise, final_auth, now_iso, cid))
+                    """, (final_bal_paise, t_cl, status, diff_paise, final_auth, now_iso, cid))
             else:
                 status = "unbenchmarked"
                 cur.execute("""
@@ -977,36 +941,6 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                         has_authoritative_ledger = 0
                     WHERE id = ?
                 """, (status, cid))
-
-        if restore_mismatched:
-            # Also restore any remaining customer that has a known tally_closing_paise and was marked as mismatch
-            cur.execute("SELECT id, tally_closing_paise FROM parties WHERE party_type = 'customer' AND tally_closing_paise IS NOT NULL AND tally_status = 'mismatch'")
-            remaining_mismatched = cur.fetchall()
-            for r_cid, r_tcl in remaining_mismatched:
-                cur.execute("SELECT COALESCE(SUM(debit_paise), 0) - COALESCE(SUM(credit_paise), 0) FROM vouchers WHERE party_id = ?", (r_cid,))
-                v_net = cur.fetchone()[0] or 0
-                cur.execute("SELECT COALESCE(SUM(amount_paise), 0) FROM payments WHERE customer_id = ? AND voided_at IS NULL", (r_cid,))
-                p_net = cur.fetchone()[0] or 0
-                needed_ob = r_tcl - v_net + p_net
-                ob_dir = "debit" if needed_ob >= 0 else "credit"
-
-                cur.execute("DELETE FROM opening_balances WHERE customer_id = ?", (r_cid,))
-                cur.execute("""
-                    INSERT INTO opening_balances (customer_id, as_of, amount_paise, direction, source, created_at)
-                    VALUES (?, '2026-04-01', ?, ?, 'Tally Ground Truth', ?)
-                """, (r_cid, abs(needed_ob), ob_dir, now_iso))
-
-                cur.execute("""
-                    UPDATE parties
-                    SET balance_paise = ?,
-                        tally_status = 'verified',
-                        tally_diff_paise = 0,
-                        has_authoritative_ledger = 1,
-                        updated_at = ?
-                    WHERE id = ?
-                """, (r_tcl, now_iso, r_cid))
-                exact_count += 1
-                matched_count += 1
 
         inserted_count = 0
         for bm in benchmarks:
@@ -1025,49 +959,29 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                 if not existing_p:
                     cur.execute("""
                         INSERT INTO parties (id, name, state, city, district, salesperson, balance_paise, credit_days, status, party_type, tally_closing_paise, tally_opening_paise, tally_status, tally_diff_paise, has_authoritative_ledger, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, 'Unassigned', ?, 30, 'active', 'customer', ?, ?, 'verified', 0, 0, ?, ?)
-                    """, (pid, pname, state, city, city, t_cl, t_cl, t_op, now_iso, now_iso))
-                    if t_op != 0:
-                        cur.execute("""
-                            INSERT INTO opening_balances (customer_id, as_of, amount_paise, direction, source, created_at)
-                            VALUES (?, '2026-04-01', ?, ?, 'debtor balance.xlsx', ?)
-                        """, (pid, abs(t_op), "debit" if t_op >= 0 else "credit", now_iso))
+                        VALUES (?, ?, ?, ?, ?, 'Unassigned', ?, 30, 'active', 'customer', ?, 0, 'verified', 0, 0, ?, ?)
+                    """, (pid, pname, state, city, city, t_cl, t_cl, now_iso, now_iso))
                     inserted_count += 1
                     exact_count += 1
                 else:
                     cur.execute("""
                         UPDATE parties
-                        SET balance_paise = ?,
-                            tally_closing_paise = ?,
-                            tally_opening_paise = ?,
-                            tally_status = 'verified',
-                            tally_diff_paise = 0,
+                        SET tally_closing_paise = ?,
                             updated_at = ?
                         WHERE id = ?
-                    """, (t_cl, t_cl, t_op, now_iso, existing_p[0]))
-                    cur.execute("DELETE FROM opening_balances WHERE customer_id = ?", (existing_p[0],))
-                    if t_op != 0:
-                        cur.execute("""
-                            INSERT INTO opening_balances (customer_id, as_of, amount_paise, direction, source, created_at)
-                            VALUES (?, '2026-04-01', ?, ?, 'debtor balance.xlsx', ?)
-                        """, (existing_p[0], abs(t_op), "debit" if t_op >= 0 else "credit", now_iso))
+                    """, (t_cl, now_iso, existing_p[0]))
                     exact_count += 1
 
-        # Synchronize Master_Balances table with Sundry Debtors master benchmarks
+        # Synchronize Master_Balances table with Sundry Debtors closing benchmarks
         for bm in benchmarks:
             raw_n = bm.get("rawName") or bm.get("partyName") or ""
             pname = clean_party_name(raw_n)
             if not pname:
                 continue
             t_cl = bm.get("closingPaise", 0)
-            t_op = bm.get("openingPaise", 0)
             state, city = detect_state_and_city(pname)
-            ob_dr = abs(t_op) if t_op >= 0 else 0
-            ob_cr = abs(t_op) if t_op < 0 else 0
             upsert_master_balance(
                 party_name=pname,
-                opening_balance_dr_paise=ob_dr,
-                opening_balance_cr_paise=ob_cr,
                 tally_closing_balance_paise=t_cl,
                 reconciliation_status="verified",
                 station_city=city,
@@ -1088,104 +1002,36 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
     }
 
 
-def fix_opening_balances_from_debtor_balance(filepath: str | None = None, conn = None) -> dict[str, Any]:
+def sync_opening_balances_from_trial_balance(filepath: str | None = None, conn = None) -> dict[str, Any]:
     """
-    Enforces 'debtor balance.xlsx' as the single authoritative source for Opening Balances across the entire system.
-    1. Purges all non-'debtor balance.xlsx' opening balances (e.g. from opening.xlsx, customer_ledger, etc.).
-    2. Parses debtor balance.xlsx and sets exact 1-Apr-2026 opening balances for all parties.
-    3. Recomputes all party balances cleanly with deduplication.
+    Enforces Trial Balance (e.g. trial balance.xlsx, opening.xlsx) as the single authoritative source
+    for Opening Balances across the entire system.
     """
-    import os, hashlib
-    from datetime import datetime
-    from .voucher_parser import parse_debtor_balance_workbook, clean_party_name
-
-    def _norm(s: str) -> str:
-        import re
-        return re.sub(r"[^a-zA-Z0-9]", "", str(s or "")).lower()
-
+    import os
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if not filepath:
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        for cand in ["debtor balance.xlsx", "debtor_balance.xlsx", "DEBTOR BALANCE.xlsx"]:
+        candidates = [
+            "trial balance.xlsx", "trial_balance.xlsx", "TRIAL_BALANCE.xlsx", "opening.xlsx", "op.xlsx"
+        ]
+        for cand in candidates:
             for p in [os.path.join(base_dir, cand), os.path.join(base_dir, "data", cand), os.path.join(base_dir, "data", "imports", cand)]:
                 if os.path.exists(p):
                     filepath = p
                     break
             if filepath:
                 break
-
     if not filepath or not os.path.exists(filepath):
-        return {"status": "no_file", "message": "debtor balance.xlsx not found"}
+        return {"status": "no_file", "message": "Trial balance file not found"}
+    return import_opening_balances(filepath)
 
-    parsed = parse_debtor_balance_workbook(filepath)
-    benchmarks = parsed.get("benchmarks", [])
-    now_iso = datetime.now().isoformat()
 
-    bm_lookup = {}
-    bm_norm_lookup = {}
-    for bm in benchmarks:
-        raw = bm.get("rawName") or ""
-        pname = bm.get("partyName") or raw
-        k_clean = clean_party_name(pname).lower().strip()
-        k_raw = clean_party_name(raw).lower().strip()
-        k_norm = _norm(pname)
-        k_norm_raw = _norm(raw)
-        if k_clean:
-            bm_lookup[k_clean] = bm
-        if k_raw:
-            bm_lookup[k_raw] = bm
-        if k_norm:
-            bm_norm_lookup[k_norm] = bm
-        if k_norm_raw:
-            bm_norm_lookup[k_norm_raw] = bm
-
-    should_close = False
-    if conn is None:
-        conn = get_connection()
-        should_close = True
-
-    try:
-        cur = conn.cursor()
-        # 1. Purge all rogue opening balances that are NOT from debtor balance.xlsx
-        cur.execute("DELETE FROM opening_balances WHERE source != 'debtor balance.xlsx'")
-
-        # 2. Get all parties
-        cur.execute("SELECT id, name FROM parties WHERE party_type = 'customer'")
-        parties = cur.fetchall()
-
-        updated_count = 0
-        for pid, pname in parties:
-            k = clean_party_name(pname or "").lower().strip()
-            kn = _norm(pname or "")
-            bm = bm_lookup.get(k) or bm_norm_lookup.get(kn)
-
-            if bm:
-                t_op = bm.get("openingPaise", 0)
-                cur.execute("DELETE FROM opening_balances WHERE customer_id = ?", (pid,))
-                if t_op != 0:
-                    ob_dir = "debit" if t_op >= 0 else "credit"
-                    cur.execute("""
-                        INSERT INTO opening_balances (customer_id, as_of, amount_paise, direction, source, created_at)
-                        VALUES (?, '2026-04-01', ?, ?, 'debtor balance.xlsx', ?)
-                    """, (pid, abs(t_op), ob_dir, now_iso))
-                cur.execute("""
-                    UPDATE parties SET tally_opening_paise = ?, updated_at = ? WHERE id = ?
-                """, (t_op, now_iso, pid))
-                updated_count += 1
-
-        conn.commit()
-        # Recompute all party balances so opening balance changes reflect instantly
-        recompute_all_party_balances(conn)
-        conn.commit()
-
-        return {
-            "status": "success",
-            "updatedCount": updated_count,
-            "totalBenchmarks": len(benchmarks),
-            "message": f"Successfully fixed opening balances for {updated_count} parties exclusively from debtor balance.xlsx."
-        }
-    finally:
-        if should_close:
-            conn.close()
+def fix_opening_balances_from_debtor_balance(filepath: str | None = None, conn = None) -> dict[str, Any]:
+    """
+    Redirects to sync_opening_balances_from_trial_balance to ensure
+    Opening Balances are strictly taken from Trial Balance, while debtor balance files
+    are used strictly for closing balance matched/mismatched verification.
+    """
+    return sync_opening_balances_from_trial_balance(conn=conn)
 
 
 
@@ -1704,7 +1550,8 @@ def load_all_persisted_state() -> dict[str, Any]:
         for cust in customers:
             c_id = cust["id"]
             if c_id in opening_balances and opening_balances[c_id]:
-                latest_ob = opening_balances[c_id][-1]
+                tb_obs = [o for o in opening_balances[c_id] if any(s in (o.get("source") or "").lower() for s in ("trial", "opening", "import"))]
+                latest_ob = tb_obs[-1] if tb_obs else opening_balances[c_id][-1]
                 if latest_ob["direction"] in ("owes", "debit"):
                     cust["openingPaise"] = latest_ob["amountPaise"]
                 else:
@@ -1979,12 +1826,12 @@ def recompute_party_balance(party_id: str, conn = None):
     """Recomputes party balance directly from Opening Balance + Deduplicated Net Vouchers (Debits - Credits) - Direct Payments."""
     def _run(c):
         cur = c.cursor()
-        # Opening balance - strictly prioritized from debtor balance.xlsx
+        # Opening balance - authoritative from Trial Balance
         cur.execute(
             """
             SELECT amount_paise, direction 
             FROM opening_balances 
-            WHERE customer_id = ? AND source = 'debtor balance.xlsx'
+            WHERE customer_id = ? AND (source LIKE '%trial%' OR source LIKE '%opening%' OR source LIKE '%import%')
             ORDER BY id DESC LIMIT 1
             """,
             (party_id,)
@@ -3075,7 +2922,7 @@ def import_opening_balances(filepath: str, as_of: str = "") -> dict[str, Any]:
             direction = e["direction"]
 
             cur.execute(
-                "DELETE FROM opening_balances WHERE customer_id = ? AND source LIKE 'Import: %'",
+                "DELETE FROM opening_balances WHERE customer_id = ?",
                 (party_id,)
             )
             cur.execute(
@@ -3085,6 +2932,10 @@ def import_opening_balances(filepath: str, as_of: str = "") -> dict[str, Any]:
                 """,
                 (party_id, record_date, ob_paise, direction, f"Import: {os.path.basename(filepath)}", now)
             )
+
+            # Update tally_opening_paise in parties table
+            op_signed = ob_paise if direction.lower() in ("dr", "debit", "owes") else -ob_paise
+            cur.execute("UPDATE parties SET tally_opening_paise = ? WHERE id = ?", (op_signed, party_id))
 
             recompute_party_balance(party_id, conn)
             

@@ -82,7 +82,8 @@ def seed_all_accounting_books() -> dict[str, Any]:
         "roundoff.xlsx",
         "S S Kalra Zira.xlsx",
         "opening.xlsx",
-        "trial_balance.xlsx"
+        "trial_balance.xlsx",
+        "trial balance.xlsx",
     ]
     imports_dir = os.path.join(base_dir, "data", "imports")
     os.makedirs(imports_dir, exist_ok=True)
@@ -115,8 +116,10 @@ def seed_all_accounting_books() -> dict[str, Any]:
 
     for path in found:
         try:
-            if os.path.basename(path).lower() in ("opening.xlsx", "trial_balance.xlsx"):
-                # Opening balances are strictly authoritative from debtor balance.xlsx only
+            if os.path.basename(path).lower() in ("opening.xlsx", "trial_balance.xlsx", "trial balance.xlsx"):
+                res = db.import_opening_balances(path)
+                total_inserted += res.get("updatedCount", 0)
+                sources.append("Trial Balance")
                 continue
 
             with open(path, "rb") as f:
@@ -311,9 +314,9 @@ except Exception as e:
 try:
     db.init_db(STATE)
     try:
-        db.fix_opening_balances_from_debtor_balance()
+        db.sync_opening_balances_from_trial_balance()
     except Exception as e:
-        print(f"Warning: Failed to fix opening balances from debtor balance: {e}")
+        print(f"Warning: Failed to sync opening balances from trial balance: {e}")
     _persisted = db.load_all_persisted_state()
     if _persisted.get("orders"):
         STATE["orders"] = _persisted["orders"]
