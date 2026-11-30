@@ -222,18 +222,22 @@ def parse_accounting_workbook(
         if current_tx:
             tx_blocks.append(current_tx)
 
+        INTERNAL_ACCOUNTS = {
+            "sales dura", "sales", "bill gst", "gst", "cgst", "sgst", "igst",
+            "purchage", "purchase", "round off", "roundoff", "discount", "cd discount",
+            "total", "grand total", "(cancelled)", "opening balance"
+        }
+
         vouchers = []
         for tx in tx_blocks:
             r0, row0 = tx[0]
             vch_date = normalize_date_str(row0[c_date])
             vch_type_val = row0[c_type] if c_type < len(row0) else ""
             vch_type = str(vch_type_val or "").strip()
-            
-            if vch_type.lower() in ("stock journal", "physical stock", "material in", "material out") or "stock" in vch_type.lower():
-                continue
-            if vch_type.lower() == "contra":
-                continue
-            if disable_payment_receipt and vch_type.lower() in ("payment", "receipt"):
+            vt_lower = vch_type.lower()
+
+            # Day Book upload is ONLY for Sales and Purchase
+            if vt_lower not in ("sales", "purchase"):
                 continue
 
             vch_no_val = row0[c_no] if c_no is not None and c_no < len(row0) else None
@@ -242,237 +246,102 @@ def parse_accounting_workbook(
             else:
                 vch_no = str(vch_no_val or "").strip()
 
-            lines = []
-            for r, row in tx:
-                p = clean_party_name(row[c_part] if c_part < len(row) else None)
-                dr, d_qty = parse_cell_amount(row[c_dr] if c_dr is not None and c_dr < len(row) else None)
-                cr, c_qty = parse_cell_amount(row[c_cr] if c_cr is not None and c_cr < len(row) else None)
-                if p and p.lower() not in ("(cancelled)", "total", "grand total", "opening balance"):
-                    lines.append((r, p, dr, cr, d_qty, c_qty))
-                    
-            if not lines:
-                continue
-
-            vt_lower = vch_type.lower()
-            
-            def make_vch_id(r, vdate, vtype, vno, pname, dr_p, cr_p, extra=""):
+            def make_vch_id(r, vdate, vtype, vno, pname, dr_p, cr_p):
                 clean_vno = re.sub(r'\(optional\)', '', str(vno or ''), flags=re.IGNORECASE).strip().lower()
-                is_real = clean_vno and not clean_vno.startswith("db-") and '@' not in clean_vno and not any(clean_vno.startswith(m) for m in ('aug ', 'spt ', 'oct ', 'nov ', 'dec ', 'jan ', 'feb ', 'mar ', 'apr ', 'may ', 'jun ', 'jul '))
+                is_real = clean_vno and not clean_vno.startswith("db-")
                 if is_real:
                     h_src = f"{vdate}:{vtype}:{clean_vno}:{pname.strip().lower()}:{dr_p}:{cr_p}"
                 else:
-                    h_src = f"Day Book:{r}:{vdate}:{vtype}:{vno}:{pname}:{dr_p}:{cr_p}:{extra}"
+                    h_src = f"Day Book:{r}:{vdate}:{vtype}:{vno}:{pname}:{dr_p}:{cr_p}"
                 return f"VCH-{hashlib.md5(h_src.encode('utf-8')).hexdigest()[:16]}"
 
-            if len(lines) == 1:
-                r, p, dr, cr, d_qty, c_qty = lines[0]
-                if dr > 0 or cr > 0:
-                    pname, pid, ptype = classify_party_account(p)
-                    vtype = vch_type or ("Sales" if dr > 0 else "Receipt")
-                    dr_p = round(dr * 100)
-                    cr_p = round(cr * 100)
-                    v_id = make_vch_id(r, vch_date, vtype, vch_no or f"DB-{r}", pname, dr_p, cr_p, d_qty or c_qty)
-                    vouchers.append({
-                        "id": v_id,
-                        "voucherNo": vch_no or f"DB-{r}",
-                        "voucherType": vtype,
-                        "voucherDate": vch_date,
-                        "partyName": pname,
-                        "partyId": pid,
-                        "partyType": ptype,
-                        "debitPaise": dr_p,
-                        "creditPaise": cr_p,
-                        "debitAmount": dr,
-                        "creditAmount": cr,
-                        "narration": "",
-                        "prefix": "",
-                        "bookSource": "Day Book"
-                    })
-            elif vt_lower == "sales":
-                r, p, dr, cr, d_qty, c_qty = lines[0]
-                pname, pid, ptype = classify_party_account(p)
+            if vt_lower == "sales":
+                # Find the main customer party (skip nominal accounts: Sales Dura, BILL GST, etc.)
+                party_raw = clean_party_name(row0[c_part] if c_part < len(row0) else None)
+                if party_raw.lower() in INTERNAL_ACCOUNTS:
+                    found = False
+                    for r_sub, row_sub in tx[1:]:
+                        cand = clean_party_name(row_sub[c_part] if c_part < len(row_sub) else None)
+                        if cand and cand.lower() not in INTERNAL_ACCOUNTS:
+                            party_raw = cand
+                            found = True
+                            break
+                    if not found:
+                        continue
+
+                pname = party_raw
+                # Extract total invoice amount from main row
+                dr, _ = parse_cell_amount(row0[c_dr] if c_dr is not None and c_dr < len(row0) else None)
+                if dr <= 0:
+                    for _, r_sub in tx[1:]:
+                        sub_cr, _ = parse_cell_amount(r_sub[c_cr] if c_cr is not None and c_cr < len(r_sub) else None)
+                        dr += sub_cr
+
+                if dr <= 0:
+                    continue
+
                 dr_p = round(dr * 100)
-                opposing = [l[1] for l in lines[1:] if clean_party_name(l[1]).lower() not in ("sales dura", "sales", "bill gst", "gst", "round off")]
-                narr = opposing[0] if opposing else "Sales Dura"
-                v_id = make_vch_id(r, vch_date, "Sales", vch_no or f"DB-{r}", pname, dr_p, 0, d_qty or c_qty)
+                v_id = make_vch_id(r0, vch_date, "Sales", vch_no or f"DB-{r0}", pname, dr_p, 0)
                 vouchers.append({
                     "id": v_id,
-                    "voucherNo": vch_no or f"DB-{r}",
+                    "voucherNo": vch_no or f"DB-{r0}",
                     "voucherType": "Sales",
                     "voucherDate": vch_date,
                     "partyName": pname,
-                    "partyId": pid,
-                    "partyType": ptype,
+                    "partyId": "",
+                    "partyType": "customer",
                     "debitPaise": dr_p,
                     "creditPaise": 0,
                     "debitAmount": dr,
                     "creditAmount": 0.0,
-                    "narration": narr,
-                    "prefix": "",
-                    "bookSource": "Day Book"
-                })
-            elif vt_lower == "purchase":
-                r, p, dr, cr, d_qty, c_qty = lines[0]
-                pname, pid, ptype = classify_party_account(p)
-                cr_p = round(cr * 100)
-                v_id = make_vch_id(r, vch_date, "Purchase", vch_no or f"DB-{r}", pname, 0, cr_p, d_qty or c_qty)
-                vouchers.append({
-                    "id": v_id,
-                    "voucherNo": vch_no or f"DB-{r}",
-                    "voucherType": "Purchase",
-                    "voucherDate": vch_date,
-                    "partyName": pname,
-                    "partyId": pid,
-                    "partyType": ptype,
-                    "debitPaise": 0,
-                    "creditPaise": cr_p,
-                    "debitAmount": 0.0,
-                    "creditAmount": cr,
-                    "narration": "Purchage",
-                    "prefix": "",
-                    "bookSource": "Day Book"
-                })
-            elif vt_lower == "credit note":
-                r, p, dr, cr, d_qty, c_qty = lines[0]
-                pname, pid, ptype = classify_party_account(p)
-                cr_p = round(cr * 100)
-                v_id = make_vch_id(r, vch_date, "Credit Note", vch_no or f"DB-{r}", pname, 0, cr_p, d_qty or c_qty)
-                vouchers.append({
-                    "id": v_id,
-                    "voucherNo": vch_no or f"DB-{r}",
-                    "voucherType": "Credit Note",
-                    "voucherDate": vch_date,
-                    "partyName": pname,
-                    "partyId": pid,
-                    "partyType": ptype,
-                    "debitPaise": 0,
-                    "creditPaise": cr_p,
-                    "debitAmount": 0.0,
-                    "creditAmount": cr,
                     "narration": "Sales Dura",
                     "prefix": "",
                     "bookSource": "Day Book"
                 })
-            elif vt_lower == "debit note":
-                r, p, dr, cr, d_qty, c_qty = lines[0]
-                pname, pid, ptype = classify_party_account(p)
-                dr_p = round(dr * 100)
-                v_id = make_vch_id(r, vch_date, "Debit Note", vch_no or f"DB-{r}", pname, dr_p, 0, d_qty or c_qty)
+
+            elif vt_lower == "purchase":
+                # Find the main supplier party (skip nominal accounts: Purchage, Purchase, etc.)
+                party_raw = clean_party_name(row0[c_part] if c_part < len(row0) else None)
+                if party_raw.lower() in INTERNAL_ACCOUNTS:
+                    found = False
+                    for r_sub, row_sub in tx[1:]:
+                        cand = clean_party_name(row_sub[c_part] if c_part < len(row_sub) else None)
+                        if cand and cand.lower() not in INTERNAL_ACCOUNTS:
+                            party_raw = cand
+                            found = True
+                            break
+                    if not found:
+                        continue
+
+                pname = party_raw
+                # Extract total invoice amount from main row
+                cr, _ = parse_cell_amount(row0[c_cr] if c_cr is not None and c_cr < len(row0) else None)
+                if cr <= 0:
+                    for _, r_sub in tx[1:]:
+                        sub_dr, _ = parse_cell_amount(r_sub[c_dr] if c_dr is not None and c_dr < len(r_sub) else None)
+                        cr += sub_dr
+
+                if cr <= 0:
+                    continue
+
+                cr_p = round(cr * 100)
+                v_id = make_vch_id(r0, vch_date, "Purchase", vch_no or f"DB-{r0}", pname, 0, cr_p)
                 vouchers.append({
                     "id": v_id,
-                    "voucherNo": vch_no or f"DB-{r}",
-                    "voucherType": "Debit Note",
+                    "voucherNo": vch_no or f"DB-{r0}",
+                    "voucherType": "Purchase",
                     "voucherDate": vch_date,
                     "partyName": pname,
-                    "partyId": pid,
-                    "partyType": ptype,
-                    "debitPaise": dr_p,
-                    "creditPaise": 0,
-                    "debitAmount": dr,
-                    "creditAmount": 0.0,
-                    "narration": "Purchage",
+                    "partyId": "",
+                    "partyType": "supplier",
+                    "debitPaise": 0,
+                    "creditPaise": cr_p,
+                    "debitAmount": 0.0,
+                    "creditAmount": cr,
+                    "narration": "Purchase",
                     "prefix": "",
                     "bookSource": "Day Book"
                 })
-            elif vt_lower == "receipt":
-                d_names = [l[1] for l in lines if l[2] > 0]
-                bank_label = ", ".join(d_names) if d_names else "Bank"
-                for r, p, dr, cr, d_qty, c_qty in lines:
-                    if cr > 0:
-                        pname, pid, ptype = classify_party_account(p)
-                        cr_p = round(cr * 100)
-                        v_id = make_vch_id(r, vch_date, "Receipt", vch_no or f"DB-{r}", pname, 0, cr_p, d_qty or c_qty)
-                        vouchers.append({
-                            "id": v_id,
-                            "voucherNo": vch_no or f"DB-{r}",
-                            "voucherType": "Receipt",
-                            "voucherDate": vch_date,
-                            "partyName": pname,
-                            "partyId": pid,
-                            "partyType": ptype,
-                            "debitPaise": 0,
-                            "creditPaise": cr_p,
-                            "debitAmount": 0.0,
-                            "creditAmount": cr,
-                            "narration": f"To {bank_label}",
-                            "prefix": "",
-                            "bookSource": "Day Book"
-                        })
-            elif vt_lower == "payment":
-                c_names = [l[1] for l in lines if l[3] > 0]
-                bank_label = ", ".join(c_names) if c_names else "Bank"
-                for r, p, dr, cr, d_qty, c_qty in lines:
-                    if dr > 0:
-                        pname, pid, ptype = classify_party_account(p)
-                        dr_p = round(dr * 100)
-                        v_id = make_vch_id(r, vch_date, "Payment", vch_no or f"DB-{r}", pname, dr_p, 0, d_qty or c_qty)
-                        vouchers.append({
-                            "id": v_id,
-                            "voucherNo": vch_no or f"DB-{r}",
-                            "voucherType": "Payment",
-                            "voucherDate": vch_date,
-                            "partyName": pname,
-                            "partyId": pid,
-                            "partyType": ptype,
-                            "debitPaise": dr_p,
-                            "creditPaise": 0,
-                            "debitAmount": dr,
-                            "creditAmount": 0.0,
-                            "narration": f"By {bank_label}",
-                            "prefix": "",
-                            "bookSource": "Day Book"
-                        })
-            else:
-                debits = [(r, p, dr, dq, cq) for r, p, dr, cr, dq, cq in lines if dr > 0]
-                credits = [(r, p, cr, dq, cq) for r, p, dr, cr, dq, cq in lines if cr > 0]
-                c_names = [c[1] for c in credits]
-                d_names = [d[1] for d in debits]
-                
-                for r, p, dr, d_qty, c_qty in debits:
-                    pname, pid, ptype = classify_party_account(p)
-                    dr_p = round(dr * 100)
-                    opp = [c for c in c_names if c != p]
-                    narr = f"To {', '.join(opp)}" if opp else "Journal"
-                    v_id = make_vch_id(r, vch_date, "Journal", vch_no or f"DB-{r}", pname, dr_p, 0, d_qty or c_qty)
-                    vouchers.append({
-                        "id": v_id,
-                        "voucherNo": vch_no or f"DB-{r}",
-                        "voucherType": "Journal",
-                        "voucherDate": vch_date,
-                        "partyName": pname,
-                        "partyId": pid,
-                        "partyType": ptype,
-                        "debitPaise": dr_p,
-                        "creditPaise": 0,
-                        "debitAmount": dr,
-                        "creditAmount": 0.0,
-                        "narration": narr,
-                        "prefix": "",
-                        "bookSource": "Day Book"
-                    })
-                for r, p, cr, d_qty, c_qty in credits:
-                    pname, pid, ptype = classify_party_account(p)
-                    cr_p = round(cr * 100)
-                    opp = [d for d in d_names if d != p]
-                    narr = f"By {', '.join(opp)}" if opp else "Journal"
-                    v_id = make_vch_id(r, vch_date, "Journal", vch_no or f"DB-{r}", pname, 0, cr_p, d_qty or c_qty)
-                    vouchers.append({
-                        "id": v_id,
-                        "voucherNo": vch_no or f"DB-{r}",
-                        "voucherType": "Journal",
-                        "voucherDate": vch_date,
-                        "partyName": pname,
-                        "partyId": pid,
-                        "partyType": ptype,
-                        "debitPaise": 0,
-                        "creditPaise": cr_p,
-                        "debitAmount": 0.0,
-                        "creditAmount": cr,
-                        "narration": narr,
-                        "prefix": "",
-                        "bookSource": "Day Book"
-                    })
-
         total_debit_paise = sum(v["debitPaise"] for v in vouchers)
         total_credit_paise = sum(v["creditPaise"] for v in vouchers)
 

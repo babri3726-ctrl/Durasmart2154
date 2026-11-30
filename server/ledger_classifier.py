@@ -78,7 +78,6 @@ TAX_PATTERNS = [
 ]
 
 PURCHASE_SUPPLIER_PATTERNS = [
-    r"^purchage\b|^purchase\b",
     r"^opening\s+stock\b|^closing\s+stock\b",
     r"^import\s+bill\b",
 ]
@@ -172,6 +171,9 @@ EXCLUDED_NON_DEBTOR_LEDGERS = {
     "VIPIN GOYAL TRADING": "loan",
     "GONIANA RAKESH JI": "loan",
     "SALES DURA": "sales",
+    "PURCHAGE": "purchase",
+    "PURCHASE": "purchase",
+    "BILL GST": "tax",
     "NEW CAR INOVA PB10 GY 8228": "asset",
 }
 
