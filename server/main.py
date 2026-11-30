@@ -3101,28 +3101,33 @@ async def upload_debtor_benchmarks(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Only Excel .xlsx/.xls files are supported")
     content = await file.read()
     
-    # Save a copy to data/debtor balance.xlsx and root safely if not locked by Excel
+    # Save copies safely to root and data/
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     data_dir = os.path.join(base_dir, "data")
     os.makedirs(data_dir, exist_ok=True)
-    try:
-        with open(os.path.join(base_dir, "debtor balance.xlsx"), "wb") as f:
-            f.write(content)
-    except Exception:
-        pass
-    try:
-        with open(os.path.join(data_dir, "debtor balance.xlsx"), "wb") as f:
-            f.write(content)
-    except Exception:
-        pass
+    
+    is_trial = "trial" in file.filename.lower()
+    target_names = ["trial balance.xlsx", "debtor balance.xlsx"] if is_trial else ["debtor balance.xlsx"]
+    
+    for t_name in target_names:
+        try:
+            with open(os.path.join(base_dir, t_name), "wb") as f:
+                f.write(content)
+        except Exception:
+            pass
+        try:
+            with open(os.path.join(data_dir, t_name), "wb") as f:
+                f.write(content)
+        except Exception:
+            pass
 
     from .voucher_parser import parse_debtor_balance_workbook
     parsed = parse_debtor_balance_workbook(content)
     res = db.apply_debtor_balance_benchmarks(parsed)
 
-    # Refresh in-memory state
+    # Refresh in-memory state including opening_balances
     persisted = db.load_all_persisted_state()
-    for k in ["debtors", "customers"]:
+    for k in ["debtors", "customers", "opening_balances"]:
         if k in persisted:
             STATE[k] = persisted[k]
 

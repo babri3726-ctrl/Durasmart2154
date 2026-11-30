@@ -877,61 +877,85 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                 matched_count += 1
                 matched_bm_ids.add(id(bm))
                 t_cl = bm["closingPaise"]
-                t_op = bm["openingPaise"]
+                t_op = bm.get("openingPaise")
 
-                # Debtor Balance Benchmarking (Used strictly for matching/mismatching Tally closing balance)
-                # 1. Get active opening balance strictly from Trial Balance
+                # 1. Update/sync opening balance from Trial Balance / Debtor Balance ground truth
+                if t_op is not None:
+                    cur.execute(
+                        "DELETE FROM opening_balances WHERE customer_id = ?",
+                        (cid,)
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO opening_balances (customer_id, as_of, amount_paise, direction, source, created_at)
+                        VALUES (?, '2026-04-01', ?, ?, 'Trial Balance: 1-Apr-2026', ?)
+                        """,
+                        (cid, abs(t_op), 'debit' if t_op >= 0 else 'credit', now_iso)
+                    )
+                    eff_ob = t_op
+                else:
+                    cur.execute(
+                        """
+                        SELECT amount_paise, direction 
+                        FROM opening_balances 
+                        WHERE customer_id = ? 
+                        ORDER BY id DESC LIMIT 1
+                        """,
+                        (cid,)
+                    )
+                    ob_row = cur.fetchone()
+                    if ob_row:
+                        eff_ob = ob_row[0] if (ob_row[1] or "debit").lower() in ("debit", "owes") else -ob_row[0]
+                    else:
+                        eff_ob = 0
+
+                # 2. Get deduplicated vouchers and payments
                 cur.execute(
                     """
-                    SELECT amount_paise, direction 
-                    FROM opening_balances 
-                    WHERE customer_id = ? 
-                    ORDER BY id DESC LIMIT 1
+                    SELECT id, voucher_no, voucher_type, voucher_date, debit_paise, credit_paise, narration, book_source
+                    FROM vouchers
+                    WHERE party_id = ?
                     """,
                     (cid,)
                 )
-                ob_row = cur.fetchone()
-                if ob_row:
-                    eff_ob = ob_row[0] if (ob_row[1] or "debit").lower() in ("debit", "owes") else -ob_row[0]
+                party_vchs = [dict(r) for r in cur.fetchall()]
+                deduped = deduplicate_vouchers_for_party(party_vchs)
+                v_net = sum(v.get("debit_paise") or 0 for v in deduped) - sum(v.get("credit_paise") or 0 for v in deduped)
+
+                cur.execute("SELECT COALESCE(SUM(amount_paise), 0) FROM payments WHERE customer_id = ? AND voided_at IS NULL", (cid,))
+                p_net = cur.fetchone()[0] or 0
+
+                if len(deduped) > 0 or p_net > 0 or eff_ob != 0:
+                    calc_bal = eff_ob + v_net - p_net
                 else:
-                    eff_ob = 0
+                    calc_bal = bal_paise if bal_paise is not None else t_cl
 
-                    # 2. Get vouchers and payments
-                    cur.execute("SELECT COALESCE(SUM(debit_paise), 0) - COALESCE(SUM(credit_paise), 0), COUNT(*) FROM vouchers WHERE party_id = ?", (cid,))
-                    v_net, v_cnt = cur.fetchone()
-                    cur.execute("SELECT COALESCE(SUM(amount_paise), 0) FROM payments WHERE customer_id = ? AND voided_at IS NULL", (cid,))
-                    p_net = cur.fetchone()[0] or 0
+                diff = calc_bal - t_cl
 
-                    if v_cnt > 0 or p_net > 0 or eff_ob != 0:
-                        calc_bal = eff_ob + v_net - p_net
-                    else:
-                        calc_bal = bal_paise if bal_paise is not None else t_cl
+                if abs(diff) <= 100:  # <= Rs 1 roundoff tolerance
+                    exact_count += 1
+                    status = "verified"
+                    diff_paise = 0
+                    final_bal_paise = t_cl
+                    final_auth = has_auth
+                else:
+                    mismatch_count += 1
+                    status = "mismatch"
+                    diff_paise = diff
+                    final_bal_paise = calc_bal
+                    final_auth = 0  # Discrepancy with Tally closing, not verified
 
-                    diff = calc_bal - t_cl
-
-                    if abs(diff) <= 100:  # <= Rs 1 roundoff tolerance
-                        exact_count += 1
-                        status = "verified"
-                        diff_paise = 0
-                        final_bal_paise = t_cl
-                        final_auth = has_auth
-                    else:
-                        mismatch_count += 1
-                        status = "mismatch"
-                        diff_paise = diff
-                        final_bal_paise = calc_bal
-                        final_auth = 0  # Discrepancy with Tally closing, not verified
-
-                    cur.execute("""
-                        UPDATE parties
-                        SET balance_paise = ?,
-                            tally_closing_paise = ?,
-                            tally_status = ?,
-                            tally_diff_paise = ?,
-                            has_authoritative_ledger = ?,
-                            updated_at = ?
-                        WHERE id = ?
-                    """, (final_bal_paise, t_cl, status, diff_paise, final_auth, now_iso, cid))
+                cur.execute("""
+                    UPDATE parties
+                    SET balance_paise = ?,
+                        tally_closing_paise = ?,
+                        tally_opening_paise = ?,
+                        tally_status = ?,
+                        tally_diff_paise = ?,
+                        has_authoritative_ledger = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                """, (final_bal_paise, t_cl, t_op if t_op is not None else eff_ob, status, diff_paise, final_auth, now_iso, cid))
             else:
                 status = "unbenchmarked"
                 cur.execute("""
@@ -959,17 +983,26 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                 if not existing_p:
                     cur.execute("""
                         INSERT INTO parties (id, name, state, city, district, salesperson, balance_paise, credit_days, status, party_type, tally_closing_paise, tally_opening_paise, tally_status, tally_diff_paise, has_authoritative_ledger, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, 'Unassigned', ?, 30, 'active', 'customer', ?, 0, 'verified', 0, 0, ?, ?)
-                    """, (pid, pname, state, city, city, t_cl, t_cl, now_iso, now_iso))
+                        VALUES (?, ?, ?, ?, ?, 'Unassigned', ?, 30, 'active', 'customer', ?, ?, 'verified', 0, 0, ?, ?)
+                    """, (pid, pname, state, city, city, t_cl, t_cl, t_op or 0, now_iso, now_iso))
+                    if t_op is not None and t_op != 0:
+                        cur.execute(
+                            """
+                            INSERT INTO opening_balances (customer_id, as_of, amount_paise, direction, source, created_at)
+                            VALUES (?, '2026-04-01', ?, ?, 'Trial Balance: 1-Apr-2026', ?)
+                            """,
+                            (pid, abs(t_op), 'debit' if t_op >= 0 else 'credit', now_iso)
+                        )
                     inserted_count += 1
                     exact_count += 1
                 else:
                     cur.execute("""
                         UPDATE parties
                         SET tally_closing_paise = ?,
+                            tally_opening_paise = COALESCE(?, tally_opening_paise),
                             updated_at = ?
                         WHERE id = ?
-                    """, (t_cl, now_iso, existing_p[0]))
+                    """, (t_cl, t_op, now_iso, existing_p[0]))
                     exact_count += 1
 
         # Synchronize Master_Balances table with Sundry Debtors closing benchmarks
@@ -1334,11 +1367,19 @@ def load_all_persisted_state() -> dict[str, Any]:
             bal_paise = p["balance_paise"] or 0
             bal_rupees = round(bal_paise / 100.0, 2)
             norm_name = (p["name"] or "").strip().lower()
-            if norm_name not in seen_debtor_names:
-                seen_debtor_names.add(norm_name)
-                ob_info = ob_by_customer.get(p["id"])
-                signed_ob = ob_info[0] if ob_info else 0
-                ob_dir = ob_info[1] if ob_info else "debit"
+            if norm_name in seen_debtor_names:
+                continue
+            seen_debtor_names.add(norm_name)
+            ob_info = ob_by_customer.get(p["id"])
+            if ob_info:
+                signed_ob = ob_info[0]
+                ob_dir = ob_info[1]
+            elif "tally_opening_paise" in p.keys() and p["tally_opening_paise"] is not None:
+                signed_ob = p["tally_opening_paise"]
+                ob_dir = "debit" if signed_ob >= 0 else "credit"
+            else:
+                signed_ob = 0
+                ob_dir = "debit"
             t_cl = p["tally_closing_paise"] if "tally_closing_paise" in p.keys() else None
             if t_cl is not None:
                 t_diff_paise = bal_paise - t_cl

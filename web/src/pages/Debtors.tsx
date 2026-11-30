@@ -2675,7 +2675,7 @@ function DebtorListCard() {
             <label
               htmlFor="toolbar-debtor-balance-upload"
               className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100 transition cursor-pointer"
-              title="Upload fresh debtor balance.xlsx exported from Tally to reconcile closing balances"
+              title="Upload fresh trial balance.xlsx or debtor balance.xlsx from Tally to sync opening & closing balances"
             >
               <Upload size={12} className={uploadingDebtorBalance ? "animate-spin" : ""} />
               {uploadingDebtorBalance ? "Reconciling..." : "📊 Reconcile with Tally (.xlsx)"}

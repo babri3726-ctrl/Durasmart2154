@@ -291,4 +291,47 @@ def test_credit_note_and_journal_cross_book_equivalence_deduplication():
     assert deduped[0]["voucherType"] == "Credit Note"
 
 
+def test_trial_balance_opening_balance_import_and_sync():
+    """Verify that uploading trial balance / debtor balance imports opening balance into opening_balances and parties."""
+    import os
+    from server.voucher_parser import parse_debtor_balance_workbook
+    tb_path = "trial balance.xlsx"
+    if not os.path.exists(tb_path):
+        tb_path = os.path.join("data", "trial balance.xlsx")
+    if not os.path.exists(tb_path):
+        pytest.skip("trial balance.xlsx not found")
+
+    with open(tb_path, "rb") as f:
+        content = f.read()
+
+    parsed = parse_debtor_balance_workbook(content)
+    assert parsed["totalBenchmarks"] > 0
+
+    res = db.apply_debtor_balance_benchmarks(parsed)
+    assert res["matchedCount"] > 0
+
+    # Verify Satnam Traders opening balance is 1675671400 paise
+    with db.get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT id, name, tally_opening_paise, tally_closing_paise FROM parties WHERE name LIKE '%SATNAM TRADERS%'")
+        p = cur.fetchone()
+        assert p is not None
+        assert p["tally_opening_paise"] == 1675671400
+        assert p["tally_closing_paise"] == 2065138800
+
+        cur.execute("SELECT amount_paise, direction FROM opening_balances WHERE customer_id = ?", (p["id"],))
+        ob = cur.fetchone()
+        assert ob is not None
+        assert ob["amount_paise"] == 1675671400
+        assert ob["direction"] == "debit"
+
+    # Verify load_all_persisted_state reflects opening balance
+    st = db.load_all_persisted_state()
+    satnam = [d for d in st["debtors"] if "SATNAM TRADERS" in d["name"]]
+    assert len(satnam) > 0
+    assert satnam[0]["openingPaise"] == 1675671400
+    assert satnam[0]["openingBalance"] == 16756714.0
+
+
+
 
