@@ -1808,15 +1808,14 @@ def find_or_create_party_by_name(conn, party_name: str, party_type: str = "custo
 
 def is_synthetic_vno(vno: str | None) -> bool:
     """
-    Checks if a voucher number is synthetic (auto-generated placeholder like DB-11286, JV-712)
-    or missing. Real voucher numbers from Tally are numbers (e.g. 1060, 1160) or specific invoice codes.
+    Checks if a voucher number is synthetic (auto-generated placeholder like DB-11286, JV-712, VCH-46ad9d)
+    or missing. Real voucher numbers from Tally are numbers (e.g. 1060, 1160), specific invoice codes,
+    or real discount/journal references (e.g. AUG QD ST 108234@.75).
     """
     if not vno:
         return True
     s = str(vno).strip().lower()
-    if re.match(r'^(db|hdfc|yes|cash|khan|jv|vch)\s*[-_:]?\s*\d+$', s):
-        return True
-    if '@' in s or any(s.startswith(m) for m in ('aug ', 'spt ', 'oct ', 'nov ', 'dec ', 'jan ', 'feb ', 'mar ', 'apr ', 'may ', 'jun ', 'jul ')):
+    if re.match(r'^(db|hdfc|yes|cash|khan|jv|vch)\s*[-_:]?\s*[0-9a-f]+$', s):
         return True
     return False
 

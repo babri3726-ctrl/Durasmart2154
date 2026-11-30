@@ -332,6 +332,36 @@ def test_trial_balance_opening_balance_import_and_sync():
     assert satnam[0]["openingPaise"] == 1675671400
     assert satnam[0]["openingBalance"] == 16756714.0
 
+def test_distinct_discount_vouchers_with_rates_not_dropped():
+    """Distinct Tally discount entries on the same date with the same amount (e.g. QD and TD) must both be kept."""
+    vchs = [
+        {
+            "id": "VCH-TEST-DISC-001",
+            "voucher_no": "AUG QD ST 108234@.75",
+            "voucher_type": "Journal",
+            "voucher_date": "2026-08-31",
+            "debit_paise": 0,
+            "credit_paise": 8117600,
+            "narration": "Discount",
+            "book_source": "Discount"
+        },
+        {
+            "id": "VCH-TEST-DISC-002",
+            "voucher_no": "AUG TD ST 108234@.75",
+            "voucher_type": "Journal",
+            "voucher_date": "2026-08-31",
+            "debit_paise": 0,
+            "credit_paise": 8117600,
+            "narration": "Discount",
+            "book_source": "Discount"
+        }
+    ]
+    deduped = db.deduplicate_vouchers_for_party(vchs)
+    assert len(deduped) == 2, "Both QD and TD discount vouchers must be retained!"
+    total_credit = sum(v["credit_paise"] for v in deduped)
+    assert total_credit == 16235200, "Both 81,176 credits must be preserved"
+
+
 
 
 

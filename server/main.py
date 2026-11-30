@@ -321,6 +321,10 @@ try:
         db.clean_existing_synthetic_duplicate_vouchers()
     except Exception as e:
         print(f"Warning: Failed to clean duplicate synthetic vouchers: {e}")
+    try:
+        db.recompute_all_party_balances()
+    except Exception as e:
+        print(f"Warning: Failed to recompute party balances: {e}")
     _persisted = db.load_all_persisted_state()
     if _persisted.get("orders"):
         STATE["orders"] = _persisted["orders"]

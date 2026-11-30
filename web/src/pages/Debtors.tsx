@@ -734,6 +734,15 @@ function DebtorLedgerModal({ debtor, onClose }: { debtor: ServerDebtor; onClose:
     if (uniqueVouchers.length > 0 || currentOpeningPaise !== 0) {
       debtor.balance = calculatedOutstandingPaise / 100;
       debtor.outstandingPaise = calculatedOutstandingPaise;
+      const tClPaise = debtor.tallyClosingPaise !== undefined && debtor.tallyClosingPaise !== null
+        ? debtor.tallyClosingPaise
+        : (debtor.tallyClosing !== null && debtor.tallyClosing !== undefined ? Math.round(debtor.tallyClosing * 100) : null);
+      if (tClPaise !== null) {
+        const liveDiffPaise = calculatedOutstandingPaise - tClPaise;
+        debtor.tallyDiffPaise = liveDiffPaise;
+        debtor.tallyDiff = Math.round(liveDiffPaise) / 100;
+        debtor.tallyStatus = Math.abs(liveDiffPaise) <= 100 ? 'verified' : 'mismatch';
+      }
     }
   }, [calculatedOutstandingPaise, uniqueVouchers.length, currentOpeningPaise, debtor]);
 
@@ -2792,9 +2801,20 @@ function DebtorListCard() {
                               <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
                                 <AlertTriangle size={10} className="text-amber-600 shrink-0" />
                                 Tally Mismatch · Tally: {formatRupeesDrCr(row.tallyClosing)}
-                                <span className="font-mono">
-                                  ({row.tallyDiff! > 0 ? '+' : ''}{formatRupeesDrCr(row.tallyDiff)})
-                                </span>
+                                {(() => {
+                                  const tClPaise = row.tallyClosingPaise !== undefined && row.tallyClosingPaise !== null
+                                    ? row.tallyClosingPaise
+                                    : (row.tallyClosing !== null && row.tallyClosing !== undefined ? Math.round(row.tallyClosing * 100) : null);
+                                  const diffRupees = tClPaise !== null
+                                    ? Math.round(balPaise - tClPaise) / 100
+                                    : (row.tallyDiff ?? null);
+                                  if (diffRupees === null) return null;
+                                  return (
+                                    <span className="font-mono">
+                                      ({diffRupees > 0 ? '+' : ''}{formatRupeesDrCr(diffRupees)})
+                                    </span>
+                                  );
+                                })()}
                               </span>
                             </div>
                           ) : row.tallyStatus === 'verified' ? (
