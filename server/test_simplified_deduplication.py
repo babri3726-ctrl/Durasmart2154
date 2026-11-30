@@ -1,6 +1,16 @@
 import pytest
 from server import db
 
+@pytest.fixture(autouse=True)
+def cleanup_test_vouchers():
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM vouchers WHERE id LIKE 'VCH-TEST-%' OR id LIKE 'BNK-TEST-%' OR party_name LIKE '%TEST%'")
+        conn.commit()
+    yield
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM vouchers WHERE id LIKE 'VCH-TEST-%' OR id LIKE 'BNK-TEST-%' OR party_name LIKE '%TEST%'")
+        conn.commit()
+
 def test_reupload_excel_same_entries_write_once():
     """Rule 1: Uploading the exact same Excel entries twice inserts once, skips second time."""
     vouchers_batch = [
@@ -38,6 +48,19 @@ def test_reupload_excel_same_entries_write_once():
 
 def test_partial_excel_only_records_unseen_entries():
     """Rule 1 (Partial): If an entry is in one Excel and not in database, record only that entry."""
+    # Seed the first entry
+    db.save_vouchers_batch([{
+        "id": "VCH-TEST-IDEM-001",
+        "voucherNo": "INV-7788",
+        "voucherType": "Sales",
+        "voucherDate": "2026-05-15",
+        "partyName": "DEDUP TEST ENTERPRISES",
+        "debitPaise": 2500000,
+        "creditPaise": 0,
+        "bookSource": "Day Book"
+    }], file_sha="sha_test_1")
+
+    # Now upload batch with 1 existing entry and 1 new entry
     new_vouchers_batch = [
         # Existing entry from previous upload
         {
@@ -104,3 +127,68 @@ def test_cross_ledger_match_same_amount_date_voucher_name():
     # Must be skipped because it is already recorded from Yes Bank Book!
     assert res_db["insertedCount"] == 0
     assert res_db["skippedCount"] == 1
+
+def test_should_skip_voucher_two_tier():
+    """Verify strict 2-tier deduplication helper function."""
+    with db.get_connection() as conn:
+        cur = conn.cursor()
+        # 1. Insert a test entry with voucher_no and verify match
+        cur.execute("""
+            INSERT OR REPLACE INTO vouchers 
+            (id, voucher_no, voucher_type, voucher_date, party_name, party_id, debit_paise, credit_paise, created_at)
+            VALUES ('VCH-WITH-NO-1', 'INV-7788', 'Sales', '2026-05-15', 'TEST VNO CO', 'TEST-PARTY-VNO', 2500000, 0, '2026-11-30')
+        """)
+        conn.commit()
+
+        skip_with_vno = db.should_skip_voucher(
+            cur,
+            party_id="TEST-PARTY-VNO",
+            vch_date="2026-05-15",
+            vch_no="INV-7788",
+            debit_paise=2500000,
+            credit_paise=0,
+            vch_type="Sales"
+        )
+        assert skip_with_vno is True
+
+        # 2. Test when voucher_no is None/empty -> matches Date + Amount + Type
+        # Insert a test entry with empty voucher_no
+        cur.execute("""
+            INSERT OR REPLACE INTO vouchers 
+            (id, voucher_no, voucher_type, voucher_date, party_name, party_id, debit_paise, credit_paise, created_at)
+            VALUES ('VCH-EMPTY-NO-1', '', 'Journal', '2026-07-31', 'TEST EMPTY CO', 'TEST-PARTY-EMPTY', 0, 15000000, '2026-11-30')
+        """)
+        conn.commit()
+
+        # Should skip because Date + Amount + Type match even without voucher_no!
+        skip_without_vno = db.should_skip_voucher(
+            cur,
+            party_id="TEST-PARTY-EMPTY",
+            vch_date="2026-07-31",
+            vch_no="",
+            debit_paise=0,
+            credit_paise=15000000,
+            vch_type="Journal"
+        )
+        assert skip_without_vno is True
+
+def test_validate_and_balance_check():
+    """Verify double-entry balance check rejects unbalanced batches."""
+    from server.main import validate_and_balance_check
+    
+    # Balanced batch: 1000 Debit, 1000 Credit
+    balanced_vouchers = [
+        {"debitPaise": 100000, "creditPaise": 0},
+        {"debitPaise": 0, "creditPaise": 100000}
+    ]
+    res = validate_and_balance_check(balanced_vouchers)
+    assert res["balanced"] is True
+
+    # Unbalanced batch: raises ValueError
+    unbalanced_vouchers = [
+        {"debitPaise": 100000, "creditPaise": 0},
+        {"debitPaise": 0, "creditPaise": 50000}
+    ]
+    with pytest.raises(ValueError, match="Double-Entry Validation Failed"):
+        validate_and_balance_check(unbalanced_vouchers)
+

@@ -1421,81 +1421,84 @@ def parse_debtor_balance_workbook(
     }
 
 
-def detect_excel_type(filepath: str) -> str:
+def auto_detect_workbook_type(filepath: str) -> str:
     """
-    Auto-detects whether an Excel workbook is:
-    - 'daybook': Day Book with vouchers (Sales, Purchases, Contra, Notes, Cash payments/receipts)
-    - 'hdfc': Dedicated HDFC Bank Book (hdfc.xlsx)
-    - 'yesbank': Dedicated Yes Bank Book (yesbank.xlsx)
-    - 'cash': Dedicated Cash Book (cash.xlsx)
-    - 'khancash': Dedicated Khan Cash Book (khancash.xlsx)
-    - 'cashgbd': Dedicated Cash GBD Book (cashgbd.xlsx)
-    - 'roundoff': Dedicated Round Off ledger
-    - 'discount': Dedicated Discount ledger
-    - 'journal': Master Double-Entry Journal Register (journal.xlsx)
-    - 'trialbalance': Trial Balance / Master Opening Balance register
-    - 'customer_ledger': Individual party/customer ledger statement exported from Tally
-    - 'unknown': Other/unrecognized format
+    Auto-detects Excel type strictly from cell headers and sheet metadata:
+    - 'daybook': Day Book transaction file
+    - 'journal': Master Double-Entry Journal Register
+    - 'roundoff': Round Off ledger file
+    - 'discount': Discount ledger file
+    - 'debtor_balance': Sundry Debtors master balances
+    - 'trialbalance': Trial Balance master balances
+    - 'customer_ledger': Individual party ledger
+    - 'unknown': Unrecognized format
     """
-    fn = os.path.basename(filepath).lower()
-    if any(k in fn for k in ("debtor balance", "debtor_balance", "debtorbalance", "sundry debtors", "sundry_debtors")):
-        return "debtor_balance"
-    if "hdfc" in fn:
-        return "hdfc"
-    if any(k in fn for k in ("yesbank", "yes_bank", "yes bank", "yes.xlsx")):
-        return "yesbank"
-    if any(k in fn for k in ("khancash", "khan_cash", "khan cash")):
-        return "khancash"
-    if any(k in fn for k in ("cashgbd", "cash_gbd", "cash gbd")):
-        return "cashgbd"
-    if "cash" in fn and "day" not in fn and "khan" not in fn and "gbd" not in fn:
-        return "cash"
-    if any(k in fn for k in ("roundoff", "round_off", "round off", "rounoff")):
-        return "roundoff"
-    if "discount" in fn:
-        return "discount"
-    if "journal" in fn and "stock" not in fn and "day" not in fn:
-        return "journal"
-    if any(k in fn for k in ("trial", "opening", "tb.", "trialbalance", "trial_balance", "op.", "op_")) or fn in ("op.xlsx", "op.xlsm"):
-        return "trialbalance"
-    if any(k in fn for k in ("daybook", "day_book", "day book")):
-        return "daybook"
-
     try:
         wb = openpyxl.load_workbook(filepath, data_only=True, read_only=True)
+        sheet_names_lower = [s.strip().lower() for s in wb.sheetnames]
         ws = wb.active
-        r1 = str(ws.cell(1, 1).value or "").strip().lower()
-        r2 = str(ws.cell(2, 1).value or "").strip().lower()
-        r3 = str(ws.cell(3, 1).value or "").strip().lower()
+
+        rows_text = []
+        header_row_values = []
+
+        # Read first 15 rows to find headers and title blocks
+        for r in range(1, 16):
+            row_vals = [str(ws.cell(r, c).value or "").strip() for c in range(1, 20)]
+            row_str = " ".join(row_vals).lower()
+            rows_text.append(row_str)
+
+            # Identify header row containing primary accounting columns
+            if any(h in row_str for h in ["particulars", "vch type", "vch no", "opening balance", "closing balance"]):
+                header_row_values = [v.lower() for v in row_vals if v]
+
         wb.close()
+        combined_header = " ".join(header_row_values)
+        full_sample = " ".join(rows_text)
 
-        if is_debtor_balance_workbook(filepath):
+        # 1. Master Balance Files: Sundry Debtors vs Trial Balance
+        if "opening balance" in combined_header and "closing balance" in combined_header:
+            if "trial balance" in full_sample or any("trial" in s for s in sheet_names_lower):
+                return "trialbalance"
             return "debtor_balance"
-        if "sundry debtors" in r2 or "sundry debtors" in r1 or "sundry debtors" in r3:
+
+        if is_debtor_balance_workbook(filepath) or "sundry debtors" in full_sample:
             return "debtor_balance"
-        if "day book" in r2:
+
+        # 2. Transaction Files: Daybook, Journal, Round Off, Discount
+        if any(h in combined_header for h in ["vch type", "voucher type"]) and any(h in combined_header for h in ["debit", "credit"]):
+            if any("round off" in s or "roundoff" in s for s in sheet_names_lower) or "round off" in full_sample:
+                return "roundoff"
+            if any("discount" in s for s in sheet_names_lower) or "discount ledger" in full_sample:
+                return "discount"
+            if "journal register" in full_sample or (combined_header.count("journal") > 0 and "sales" not in full_sample):
+                return "journal"
             return "daybook"
-        if "journal register" in r2:
-            return "journal"
-        if "trial balance" in r2:
-            return "trialbalance"
-        if "round off" in r2 or "roundoff" in r2:
-            return "roundoff"
-        if "discount" in r2:
-            return "discount"
-        if "hdfc" in r2:
-            return "hdfc"
-        if "yes bank" in r2:
-            return "yesbank"
-        if "khan cash" in r2 or "khancash" in r2:
-            return "khancash"
-        if "cash gbd" in r2 or "cashgbd" in r2:
-            return "cashgbd"
-        if "cash" in r2 and "day" not in r2:
-            return "cash"
-        if "ledger account" in r3 or "ledger account" in r2 or "ledger:" in r2 or "ledger:" in r3:
-            return "customer_ledger"
-    except Exception:
-        pass
 
-    return "unknown"
+        if "day book" in full_sample:
+            return "daybook"
+        if "journal register" in full_sample:
+            return "journal"
+        if "ledger account" in full_sample or "ledger:" in full_sample:
+            return "customer_ledger"
+
+        # Filename fallback if headers were ambiguous
+        fn = os.path.basename(filepath).lower()
+        if any(k in fn for k in ("debtor balance", "debtor_balance", "sundry debtors")):
+            return "debtor_balance"
+        if any(k in fn for k in ("trial", "opening", "tb.", "trialbalance", "op.")):
+            return "trialbalance"
+        if "round" in fn:
+            return "roundoff"
+        if "discount" in fn:
+            return "discount"
+        if "journal" in fn:
+            return "journal"
+        if "day" in fn or "book" in fn:
+            return "daybook"
+
+        return "unknown"
+    except Exception as e:
+        print(f"Error auto-detecting file {filepath}: {e}")
+        return "unknown"
+
+detect_excel_type = auto_detect_workbook_type

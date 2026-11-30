@@ -134,6 +134,42 @@ def init_db(seed_state: dict[str, Any] | None = None):
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS Master_Balances (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            party_name VARCHAR(255) UNIQUE NOT NULL,
+            party_type VARCHAR(50) DEFAULT 'customer',
+            station_city VARCHAR(100),
+            opening_balance_dr_paise BIGINT DEFAULT 0,
+            opening_balance_cr_paise BIGINT DEFAULT 0,
+            tally_closing_balance_paise BIGINT DEFAULT 0,
+            current_calculated_balance_paise BIGINT DEFAULT 0,
+            reconciliation_status VARCHAR(50) DEFAULT 'unverified',
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS Ledger_Transactions (
+            id TEXT PRIMARY KEY,
+            party_id INTEGER NOT NULL,
+            voucher_date DATE NOT NULL,
+            voucher_type VARCHAR(50),
+            voucher_no VARCHAR(100),
+            debit_paise BIGINT DEFAULT 0,
+            credit_paise BIGINT DEFAULT 0,
+            narration TEXT,
+            book_source VARCHAR(50),
+            file_sha256 CHAR(64),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (party_id) REFERENCES Master_Balances(id)
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_strict_deduplication 
+        ON Ledger_Transactions (party_id, voucher_date, voucher_no, debit_paise, credit_paise)
+        WHERE voucher_no IS NOT NULL AND voucher_no != '';
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_strict_deduplication_no_vch 
+        ON Ledger_Transactions (party_id, voucher_date, voucher_type, debit_paise, credit_paise)
+        WHERE voucher_no IS NULL OR voucher_no = '';
+
         CREATE TABLE IF NOT EXISTS stock_movements (
             id TEXT PRIMARY KEY,
             product_id TEXT NOT NULL,
@@ -1944,6 +1980,39 @@ def recompute_all_party_balances(conn = None):
         with get_connection() as c:
             _run(c)
             c.commit()
+
+def should_skip_voucher(cur, party_id: str, vch_date: str, vch_no: str | None, debit_paise: int, credit_paise: int, vch_type: str, party_name: str = "") -> bool:
+    """
+    Strict 2-Tier Deduplication Rule:
+    1. If Voucher No exists: Match by (party_id/name, vch_date, vch_no, debit_paise, credit_paise).
+    2. If Voucher No is missing/empty: Match by (party_id/name, vch_date, vch_type, debit_paise, credit_paise).
+    """
+    clean_vno = (vch_no or "").strip().lower()
+    clean_vno = re.sub(r'\(optional\)', '', clean_vno, flags=re.IGNORECASE).strip()
+    clean_vno = re.sub(r'^(db|jv)\s*[-_:]\s*', '', clean_vno, flags=re.IGNORECASE).strip()
+
+    if clean_vno:
+        cur.execute("""
+            SELECT id FROM vouchers
+            WHERE (party_id = ? OR LOWER(TRIM(party_name)) = LOWER(TRIM(?)))
+              AND voucher_date = ?
+              AND LOWER(TRIM(REPLACE(REPLACE(voucher_no, 'DB-', ''), 'db-', ''))) = ?
+              AND debit_paise = ?
+              AND credit_paise = ?
+            LIMIT 1
+        """, (party_id, party_name, vch_date, clean_vno, debit_paise, credit_paise))
+    else:
+        cur.execute("""
+            SELECT id FROM vouchers
+            WHERE (party_id = ? OR LOWER(TRIM(party_name)) = LOWER(TRIM(?)))
+              AND voucher_date = ?
+              AND LOWER(TRIM(voucher_type)) = LOWER(TRIM(?))
+              AND debit_paise = ?
+              AND credit_paise = ?
+            LIMIT 1
+        """, (party_id, party_name, vch_date, vch_type, debit_paise, credit_paise))
+
+    return cur.fetchone() is not None
 
 def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> dict[str, Any]:
     """Saves a batch of vouchers with idempotent deduplication and updates party balances."""

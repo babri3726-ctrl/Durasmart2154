@@ -88,43 +88,8 @@ export default function Daybook() {
       key: 'daybook',
       title: 'Day Book (Commercial)',
       description: 'Master commercial registers (Sales, Purchases, Contra, Credit/Debit Notes)',
-      hint: 'Liquid payments, receipts & contra auto-deduplicated against dedicated Bank & Cash Books',
+      hint: 'Complete commercial vouchers and movements',
       expectedName: 'DAYBOOK.xlsx',
-    },
-    hdfc: {
-      key: 'hdfc',
-      title: 'HDFC Bank Book',
-      description: 'Authoritative HDFC Bank entries (Receipts & Payments with compound splits)',
-      hint: 'Reconciles all HDFC bank receipts and payments with split legs',
-      expectedName: 'hdfc.xlsx',
-    },
-    yesbank: {
-      key: 'yesbank',
-      title: 'Yes Bank Book',
-      description: 'Authoritative Yes Bank entries (Receipts & Payments with compound splits)',
-      hint: 'Reconciles all Yes Bank receipts and payments with split legs',
-      expectedName: 'yesbank.xlsx',
-    },
-    cash: {
-      key: 'cash',
-      title: 'Cash Book',
-      description: 'Authoritative Main Cash in Hand entries (Receipts & Payments)',
-      hint: 'Reconciles physical Cash in Hand receipts and payments',
-      expectedName: 'cash.xlsx',
-    },
-    khancash: {
-      key: 'khancash',
-      title: 'Khan Cash Book',
-      description: 'Authoritative Khan Cash account entries with split details',
-      hint: 'Reconciles Khan Cash collection receipts and payments',
-      expectedName: 'khancash.xlsx',
-    },
-    cashgbd: {
-      key: 'cashgbd',
-      title: 'Cash GBD Book',
-      description: 'Authoritative Gobindgarh Cash entries with split details',
-      hint: 'Reconciles Cash Gbd receipts and payments',
-      expectedName: 'cashgbd.xlsx',
     },
     journal: {
       key: 'journal',
@@ -158,7 +123,7 @@ export default function Daybook() {
       key: 'debtor_balance',
       title: 'Debtor Balance Benchmarks (Tally)',
       description: 'Master Sundry Debtors Ground-Truth export from Tally Prime',
-      hint: 'Reconciles and verifies all customer balances, surfacing mismatches automatically',
+      hint: 'Direct Tally benchmarks to verify ledger balances',
       expectedName: 'debtor balance.xlsx',
     },
   });
@@ -219,23 +184,21 @@ export default function Daybook() {
     loadLedgerSummaries();
   }, [loadData, loadLedgerSummaries]);
 
-  // File Drop / Selection for 4-Slot Hub
+  // File Drop / Selection for Hub
   const handleFilesDropped = (droppedFiles: FileList | File[]) => {
     const nextSlots = { ...slots };
     const filesArr = Array.from(droppedFiles);
 
     for (const f of filesArr) {
       const fn = f.name.toLowerCase();
-      if (fn.includes('hdfc')) {
-        nextSlots.hdfc = { ...nextSlots.hdfc, file: f };
-      } else if (fn.includes('yesbank') || fn.includes('yes_bank') || fn.includes('yes bank') || fn === 'yes.xlsx') {
-        nextSlots.yesbank = { ...nextSlots.yesbank, file: f };
-      } else if (fn.includes('round') || fn.includes('roun')) {
+      if (fn.includes('round') || fn.includes('roun')) {
         nextSlots.roundoff = { ...nextSlots.roundoff, file: f };
       } else if (fn.includes('disc')) {
         nextSlots.discount = { ...nextSlots.discount, file: f };
       } else if (fn.includes('journal') && !fn.includes('stock')) {
         nextSlots.journal = { ...nextSlots.journal, file: f };
+      } else if (fn.includes('debtor') || fn.includes('sundry')) {
+        nextSlots.debtor_balance = { ...nextSlots.debtor_balance, file: f };
       } else if (
         fn.includes('trial') ||
         fn.includes('open') ||
@@ -246,15 +209,8 @@ export default function Daybook() {
         fn === 'op.xlsm'
       ) {
         nextSlots.trialbalance = { ...nextSlots.trialbalance, file: f };
-      } else if (fn.includes('day') || fn.includes('book')) {
-        nextSlots.daybook = { ...nextSlots.daybook, file: f };
       } else {
-        // Fallback default: if daybook is empty assign to daybook, otherwise trialbalance
-        if (!nextSlots.daybook.file) {
-          nextSlots.daybook = { ...nextSlots.daybook, file: f };
-        } else {
-          nextSlots.trialbalance = { ...nextSlots.trialbalance, file: f };
-        }
+        nextSlots.daybook = { ...nextSlots.daybook, file: f };
       }
     }
     setSlots(nextSlots);
@@ -585,12 +541,7 @@ export default function Daybook() {
             >
               <option value="all">All Books</option>
               <option value="Day Book">📖 Day Book Only</option>
-              <option value="Sales Register">📑 Sales Register</option>
-              <option value="HDFC Bank Book">🏦 HDFC Bank Book</option>
-              <option value="Yes Bank Book">🏦 Yes Bank Book</option>
-              <option value="Cash Book">💵 Cash Book (All)</option>
-              <option value="Khan Cash Book">💵 Khan Cash Book</option>
-              <option value="Cash GBD Book">💵 Cash GBD Book</option>
+              <option value="Journal Register">📑 Journal Register</option>
               <option value="Round Off Ledger">⚖️ Round Off Ledger</option>
               <option value="Discount Ledger">🏷️ Discount Ledger</option>
             </select>

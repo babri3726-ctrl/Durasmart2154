@@ -3150,6 +3150,29 @@ async def upload_single_party_ledger(debtor_id: str, file: UploadFile = File(...
 # MULTI-EXCEL 4-BOOK SYNC HUB (Daybook, Round Off, Discount, Trial Balance)
 # ============================================================================
 
+def validate_and_balance_check(vouchers: list[dict]) -> dict:
+    """
+    Enforces the fundamental Accounting Invariant:
+    Total Debits must equal Total Credits across the entire batch.
+    """
+    total_debit_paise = sum(v.get("debitPaise", 0) for v in vouchers)
+    total_credit_paise = sum(v.get("creditPaise", 0) for v in vouchers)
+
+    # Allow up to 1 Rupee (100 paise) tolerance for rounding issues
+    diff_paise = abs(total_debit_paise - total_credit_paise)
+    if diff_paise > 100:
+        raise ValueError(
+            f"Double-Entry Validation Failed: Total Debits (₹{total_debit_paise/100:,.2f}) "
+            f"do not equal Total Credits (₹{total_credit_paise/100:,.2f}). Difference: ₹{diff_paise/100:,.2f}"
+        )
+
+    return {
+        "balanced": True,
+        "totalDebit": total_debit_paise / 100.0,
+        "totalCredit": total_credit_paise / 100.0,
+        "voucherCount": len(vouchers)
+    }
+
 @app.post("/api/v1/imports/multi-excel/preview")
 async def preview_multi_excel_bundle(files: list[UploadFile] = File(...)):
     """
