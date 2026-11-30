@@ -54,7 +54,11 @@ worktrees/
 durasmart.db
 *.xlsx
 *.xls
-data/imports/
+!trial balance.xlsx
+!data/trial balance.xlsx
+!data/debtor balance.xlsx
+data/imports/*
+!data/imports/opening.xlsx
 data/*.db
 data/operations.db
 wechaty/
