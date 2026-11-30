@@ -638,6 +638,74 @@ def save_party(party: dict[str, Any]) -> dict[str, Any]:
 
     return party
 
+
+def upsert_master_balance(
+    party_name: str,
+    opening_balance_dr_paise: int = 0,
+    opening_balance_cr_paise: int = 0,
+    tally_closing_balance_paise: int = 0,
+    reconciliation_status: str = "unverified",
+    party_type: str = "customer",
+    station_city: str | None = None,
+    current_calculated_balance_paise: int = 0,
+    opening_balance: int | None = None,
+    conn=None
+) -> dict[str, Any]:
+    """
+    UPSERT function for Master_Balances table:
+    If a party_name already exists, update opening_balance, tally_closing_balance_paise, and reconciliation_status.
+    If it doesn't exist, insert a new row using SQLite's ON CONFLICT(party_name) DO UPDATE SET... syntax.
+    """
+    if opening_balance is not None:
+        if opening_balance >= 0:
+            opening_balance_dr_paise = opening_balance
+            opening_balance_cr_paise = 0
+        else:
+            opening_balance_dr_paise = 0
+            opening_balance_cr_paise = abs(opening_balance)
+
+    sql = """
+        INSERT INTO Master_Balances (
+            party_name, party_type, station_city,
+            opening_balance_dr_paise, opening_balance_cr_paise,
+            tally_closing_balance_paise, current_calculated_balance_paise,
+            reconciliation_status, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(party_name) DO UPDATE SET
+            opening_balance_dr_paise = excluded.opening_balance_dr_paise,
+            opening_balance_cr_paise = excluded.opening_balance_cr_paise,
+            tally_closing_balance_paise = excluded.tally_closing_balance_paise,
+            reconciliation_status = excluded.reconciliation_status,
+            party_type = COALESCE(excluded.party_type, Master_Balances.party_type),
+            station_city = COALESCE(excluded.station_city, Master_Balances.station_city),
+            updated_at = CURRENT_TIMESTAMP
+    """
+    clean_name = party_name.strip()
+    params = (
+        clean_name,
+        party_type,
+        station_city,
+        opening_balance_dr_paise,
+        opening_balance_cr_paise,
+        tally_closing_balance_paise,
+        current_calculated_balance_paise,
+        reconciliation_status
+    )
+    if conn is not None:
+        cur = conn.cursor()
+        cur.execute(sql, params)
+        cur.execute("SELECT * FROM Master_Balances WHERE party_name = ?", (clean_name,))
+        row = cur.fetchone()
+        return dict(row) if row else {}
+    else:
+        with get_connection() as c:
+            cur = c.cursor()
+            cur.execute(sql, params)
+            c.commit()
+            cur.execute("SELECT * FROM Master_Balances WHERE party_name = ?", (clean_name,))
+            row = cur.fetchone()
+            return dict(row) if row else {}
+
 def save_payment(payment: dict[str, Any]) -> dict[str, Any]:
     """Persists payment and updates party balance using integer paise arithmetic."""
     now = datetime.now().isoformat()
@@ -984,6 +1052,27 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                             VALUES (?, '2026-04-01', ?, ?, 'debtor balance.xlsx', ?)
                         """, (existing_p[0], abs(t_op), "debit" if t_op >= 0 else "credit", now_iso))
                     exact_count += 1
+
+        # Synchronize Master_Balances table with Sundry Debtors master benchmarks
+        for bm in benchmarks:
+            raw_n = bm.get("rawName") or bm.get("partyName") or ""
+            pname = clean_party_name(raw_n)
+            if not pname:
+                continue
+            t_cl = bm.get("closingPaise", 0)
+            t_op = bm.get("openingPaise", 0)
+            state, city = detect_state_and_city(pname)
+            ob_dr = abs(t_op) if t_op >= 0 else 0
+            ob_cr = abs(t_op) if t_op < 0 else 0
+            upsert_master_balance(
+                party_name=pname,
+                opening_balance_dr_paise=ob_dr,
+                opening_balance_cr_paise=ob_cr,
+                tally_closing_balance_paise=t_cl,
+                reconciliation_status="verified",
+                station_city=city,
+                conn=conn
+            )
 
         conn.commit()
 
@@ -2998,6 +3087,18 @@ def import_opening_balances(filepath: str, as_of: str = "") -> dict[str, Any]:
             )
 
             recompute_party_balance(party_id, conn)
+            
+            # Synchronize Master_Balances table with Trial Balance entry
+            ob_dr = ob_paise if direction.lower() in ("dr", "debit") else 0
+            ob_cr = ob_paise if direction.lower() in ("cr", "credit") else 0
+            upsert_master_balance(
+                party_name=name,
+                opening_balance_dr_paise=ob_dr,
+                opening_balance_cr_paise=ob_cr,
+                tally_closing_balance_paise=0,
+                reconciliation_status="unverified",
+                conn=conn
+            )
             updated_count += 1
 
         conn.commit()

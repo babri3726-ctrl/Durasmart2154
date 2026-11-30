@@ -1,11 +1,12 @@
 import { CheckCircle2, AlertTriangle, Info } from 'lucide-react';
 import { useToasts } from '../../lib/toast';
 
-const ICONS = { success: CheckCircle2, error: AlertTriangle, info: Info };
+const ICONS = { success: CheckCircle2, error: AlertTriangle, info: Info, warning: AlertTriangle };
 const STYLES = {
   success: 'border-l-brand-green text-brand-green',
   error: 'border-l-brand-red text-brand-red',
   info: 'border-l-brand-blue text-brand-blue',
+  warning: 'border-l-amber-500 text-amber-500 bg-amber-50/10',
 };
 
 export function Toaster() {

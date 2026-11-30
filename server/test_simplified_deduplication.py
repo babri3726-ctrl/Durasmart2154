@@ -5,10 +5,12 @@ from server import db
 def cleanup_test_vouchers():
     with db.get_connection() as conn:
         conn.execute("DELETE FROM vouchers WHERE id LIKE 'VCH-TEST-%' OR id LIKE 'BNK-TEST-%' OR party_name LIKE '%TEST%'")
+        conn.execute("DELETE FROM Master_Balances WHERE party_name LIKE '%TEST%'")
         conn.commit()
     yield
     with db.get_connection() as conn:
         conn.execute("DELETE FROM vouchers WHERE id LIKE 'VCH-TEST-%' OR id LIKE 'BNK-TEST-%' OR party_name LIKE '%TEST%'")
+        conn.execute("DELETE FROM Master_Balances WHERE party_name LIKE '%TEST%'")
         conn.commit()
 
 def test_reupload_excel_same_entries_write_once():
@@ -191,4 +193,64 @@ def test_validate_and_balance_check():
     ]
     with pytest.raises(ValueError, match="Double-Entry Validation Failed"):
         validate_and_balance_check(unbalanced_vouchers)
+
+
+def test_unbalanced_journal_raises_value_error():
+    """Test 1: Test that an unbalanced Journal file (Debits != Credits) raises ValueError in validate_and_balance_check."""
+    from server.main import validate_and_balance_check
+    
+    unbalanced_journal = [
+        {"voucherType": "Journal", "debitPaise": 5000000, "creditPaise": 0},
+        {"voucherType": "Journal", "debitPaise": 0, "creditPaise": 4500000}
+    ]
+    with pytest.raises(ValueError, match="Double-Entry Validation Failed"):
+        validate_and_balance_check(unbalanced_journal)
+
+
+def test_upload_csv_file_returns_400():
+    """Test 2: Test that uploading a .csv file returns the 400 error."""
+    from fastapi.testclient import TestClient
+    from server.main import app
+
+    client = TestClient(app)
+    csv_bytes = b"Date,Particulars,Debit,Credit\n2026-05-15,Test Party,1000,0\n"
+    res = client.post(
+        "/api/v1/imports/multi-excel/apply",
+        files=[("files", ("test_upload.csv", csv_bytes, "text/csv"))]
+    )
+    assert res.status_code == 400
+    assert "Unsupported file format" in res.json()["detail"]
+
+
+def test_master_balances_upsert_updates_existing_debtor():
+    """Test 3: Test that the UPSERT logic correctly updates an existing debtor's balance without throwing a unique constraint error."""
+    party = "TEST UPSERT DEBTOR PVT LTD"
+
+    # 1. Initial insert
+    row1 = db.upsert_master_balance(
+        party_name=party,
+        opening_balance_dr_paise=1500000,
+        opening_balance_cr_paise=0,
+        tally_closing_balance_paise=2000000,
+        reconciliation_status="unverified"
+    )
+    assert row1["party_name"] == party
+    assert row1["opening_balance_dr_paise"] == 1500000
+    assert row1["tally_closing_balance_paise"] == 2000000
+    assert row1["reconciliation_status"] == "unverified"
+
+    # 2. Re-import / UPSERT with new closing balance and verified status
+    row2 = db.upsert_master_balance(
+        party_name=party,
+        opening_balance_dr_paise=1500000,
+        opening_balance_cr_paise=0,
+        tally_closing_balance_paise=3500000,
+        reconciliation_status="verified"
+    )
+    # Must update the existing row without throwing SQLite UNIQUE constraint error
+    assert row2["id"] == row1["id"]
+    assert row2["party_name"] == party
+    assert row2["tally_closing_balance_paise"] == 3500000
+    assert row2["reconciliation_status"] == "verified"
+
 

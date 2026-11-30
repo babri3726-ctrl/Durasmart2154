@@ -3180,7 +3180,7 @@ async def preview_multi_excel_bundle(files: list[UploadFile] = File(...)):
     Auto-detects their accounting purpose, verifies column headers, and returns 
     a consolidated pre-flight validation report without mutating database state.
     """
-    from .voucher_parser import parse_accounting_workbook, parse_opening_balance_workbook, detect_excel_type
+    from .voucher_parser import parse_accounting_workbook, parse_opening_balance_workbook, auto_detect_workbook_type
     
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     temp_dir = os.path.join(base_dir, "data", "imports", "temp_multi")
@@ -3189,15 +3189,24 @@ async def preview_multi_excel_bundle(files: list[UploadFile] = File(...)):
     parsed_files = []
     
     for f in files:
-        if not f.filename.endswith((".xlsx", ".xlsm")):
-            continue
+        fn = (f.filename or "").lower()
+        if not fn.endswith((".xlsx", ".xlsm")):
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported file format. Please save your file as an Excel Workbook (.xlsx) and try again."
+            )
         temp_path = os.path.join(temp_dir, f.filename)
         content = await f.read()
         with open(temp_path, "wb") as out_fp:
             out_fp.write(content)
             
         file_sha = hashlib.sha256(content).hexdigest()
-        detected_type = detect_excel_type(temp_path)
+        detected_type = auto_detect_workbook_type(temp_path)
+        if detected_type.lower() == "unknown":
+            raise HTTPException(
+                status_code=400,
+                detail="Could not identify the ledger type. Please check the column headers."
+            )
         
         file_info = {
             "filename": f.filename,
@@ -3298,7 +3307,7 @@ async def apply_multi_excel_bundle(
     5. Cleanup & ledger reclassification
     6. Refreshes in-memory state
     """
-    from .voucher_parser import parse_accounting_workbook, parse_opening_balance_workbook, detect_excel_type
+    from .voucher_parser import parse_accounting_workbook, parse_opening_balance_workbook, auto_detect_workbook_type
     
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     imports_dir = os.path.join(base_dir, "data", "imports")
@@ -3307,13 +3316,22 @@ async def apply_multi_excel_bundle(
     saved_files = []
     
     for f in files:
-        if not f.filename.endswith((".xlsx", ".xlsm")):
-            continue
+        fn = (f.filename or "").lower()
+        if not fn.endswith((".xlsx", ".xlsm")):
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported file format. Please save your file as an Excel Workbook (.xlsx) and try again."
+            )
         save_path = os.path.join(imports_dir, f.filename)
         content = await f.read()
         with open(save_path, "wb") as out_fp:
             out_fp.write(content)
-        detected_type = detect_excel_type(save_path)
+        detected_type = auto_detect_workbook_type(save_path)
+        if detected_type.lower() == "unknown":
+            raise HTTPException(
+                status_code=400,
+                detail="Could not identify the ledger type. Please check the column headers."
+            )
         saved_files.append({
             "filename": f.filename,
             "path": save_path,
@@ -3550,9 +3568,25 @@ async def apply_multi_excel_bundle(
         if k in persisted:
             STATE[k] = persisted[k]
             
+    total_added = 0
+    total_skipped = 0
+    total_errors = 0
+    for k, v in results.items():
+        if isinstance(v, dict):
+            if "error" in v:
+                total_errors += 1
+            total_added += v.get("insertedCount", 0) + v.get("reconciledCount", 0) + v.get("updatedCount", 0)
+            total_skipped += v.get("skippedCount", 0)
+
+    summary_msg = f"Import Complete: {total_added} rows added, {total_skipped} duplicates skipped, {total_errors} errors."
     return {
         "status": "success",
-        "message": f"Multi-Excel upload successfully applied ({len(saved_files)} files processed).",
+        "message": summary_msg,
+        "summary": {
+            "rowsAdded": total_added,
+            "duplicatesSkipped": total_skipped,
+            "errors": total_errors
+        },
         "results": results
     }
 
@@ -5912,14 +5946,18 @@ def preview_stock_watch():
 
 @app.post("/api/v1/imports/excel/upload")
 async def upload_excel_file(file: UploadFile = File(...)):
-    if not file.filename.endswith((".xlsx", ".xlsm")):
-        raise HTTPException(status_code=400, detail="Only Excel .xlsx/.xlsm files are supported")
+    fn = (file.filename or "").lower()
+    if not fn.endswith((".xlsx", ".xlsm")):
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file format. Please save your file as an Excel Workbook (.xlsx) and try again."
+        )
     target_path = os.path.join(db.DATA_DIR, file.filename)
     with open(target_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
     result = {"filename": file.filename, "size": os.path.getsize(target_path)}
     try:
-        from .voucher_parser import is_debtor_balance_workbook, parse_debtor_balance_workbook
+        from .voucher_parser import is_debtor_balance_workbook, parse_debtor_balance_workbook, auto_detect_workbook_type
         if is_debtor_balance_workbook(target_path, filename=file.filename):
             parsed_db = parse_debtor_balance_workbook(target_path)
             bm_res = db.apply_debtor_balance_benchmarks(parsed_db)
@@ -5956,6 +5994,14 @@ async def upload_excel_file(file: UploadFile = File(...)):
                 wb_chk.close()
             except Exception:
                 pass
+
+        if not is_stock_file and not is_hrpb_file:
+            det_type = auto_detect_workbook_type(target_path)
+            if det_type.lower() == "unknown":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Could not identify the ledger type. Please check the column headers."
+                )
 
         if is_stock_file:
             default_stock = os.path.join(db.DATA_DIR, "1-8-26.xlsx")

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   FileSpreadsheet,
@@ -80,6 +81,14 @@ export default function Daybook() {
   const [bankMeta, setBankMeta] = useState<BankLedgerResponse | null>(null);
   const [roundoffMeta, setRoundoffMeta] = useState<RoundoffLedgerResponse | null>(null);
   const [discountMeta, setDiscountMeta] = useState<DiscountLedgerResponse | null>(null);
+
+  // Import feedback summary alert state
+  const [importSummary, setImportSummary] = useState<{
+    rowsAdded: number;
+    duplicatesSkipped: number;
+    errors: number;
+    message: string;
+  } | null>(null);
 
   // 8-Excel Unified Upload Hub Modal State
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -240,7 +249,7 @@ export default function Daybook() {
     }
   };
 
-  const handleApplyMulti = async () => {
+  const handleFileUpload = async () => {
     const selectedFiles = Object.values(slots)
       .map((s) => s.file)
       .filter((f): f is File => Boolean(f));
@@ -250,7 +259,35 @@ export default function Daybook() {
     setApplying(true);
     try {
       const res = await applyMultiExcel(selectedFiles, cleanExistingBeforeApply);
-      toast.success(res.message || 'Multi-Excel upload successfully applied!');
+      
+      let totalAdded = res.summary?.rowsAdded ?? 0;
+      let totalSkipped = res.summary?.duplicatesSkipped ?? 0;
+      let totalErrors = res.summary?.errors ?? 0;
+
+      if (!res.summary && res.results) {
+        Object.values(res.results).forEach((r: any) => {
+          if (r && typeof r === 'object') {
+            if (r.error) totalErrors += 1;
+            totalAdded += (r.insertedCount || 0) + (r.reconciledCount || 0) + (r.updatedCount || 0);
+            totalSkipped += (r.skippedCount || 0);
+          }
+        });
+      }
+
+      const summary = {
+        rowsAdded: totalAdded,
+        duplicatesSkipped: totalSkipped,
+        errors: totalErrors,
+        message: `Import Complete: ${totalAdded} rows added, ${totalSkipped} duplicates skipped, ${totalErrors} errors.`
+      };
+      setImportSummary(summary);
+
+      if (totalSkipped > 0) {
+        toast.warning(summary.message);
+      } else {
+        toast.success(summary.message);
+      }
+
       setUploadOpen(false);
       setMultiPreview(null);
       // Reset files in slots
@@ -269,6 +306,8 @@ export default function Daybook() {
       setApplying(false);
     }
   };
+
+  const handleApplyMulti = handleFileUpload;
 
   const handleResetBalances = async () => {
     if (!confirm('Are you sure you want to clean up all existing balances and vouchers?\n\nThis will purge all previous vouchers and opening balances, setting all customer and debtor balances to ₹0 so you can upload fresh Excel files cleanly.')) {
@@ -364,6 +403,42 @@ export default function Daybook() {
           </div>
         }
       />
+
+      {/* Import Feedback Alert Banner */}
+      {importSummary && (
+        <div
+          className={`flex items-center justify-between rounded-xl border p-4 shadow-sm transition-all ${
+            importSummary.duplicatesSkipped > 0
+              ? 'border-amber-400 bg-amber-50 text-amber-900'
+              : 'border-emerald-400 bg-emerald-50 text-emerald-900'
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            {importSummary.duplicatesSkipped > 0 ? (
+              <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+            )}
+            <p className="text-sm">
+              <span className="font-bold">Import Complete:</span>{' '}
+              <span className="font-semibold">{importSummary.rowsAdded}</span> rows added,{' '}
+              <span className={importSummary.duplicatesSkipped > 0 ? 'font-bold text-amber-700 bg-amber-100/80 px-1.5 py-0.5 rounded' : 'font-semibold'}>
+                {importSummary.duplicatesSkipped} duplicates skipped
+              </span>,{' '}
+              <span className={importSummary.errors > 0 ? 'font-bold text-rose-700 bg-rose-100/80 px-1.5 py-0.5 rounded' : 'font-semibold'}>
+                {importSummary.errors} errors
+              </span>.
+            </p>
+          </div>
+          <button
+            onClick={() => setImportSummary(null)}
+            className="text-slate-400 hover:text-slate-700 transition-colors p-1"
+            title="Dismiss"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

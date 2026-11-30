@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-export type ToastKind = 'success' | 'error' | 'info';
+export type ToastKind = 'success' | 'error' | 'info' | 'warning';
 export interface Toast {
   id: number;
   kind: ToastKind;
@@ -27,4 +27,5 @@ export const toast = {
   success: (m: string) => useToasts.getState().push('success', m),
   error: (m: string) => useToasts.getState().push('error', m),
   info: (m: string) => useToasts.getState().push('info', m),
+  warning: (m: string) => useToasts.getState().push('warning', m),
 };

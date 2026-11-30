@@ -3767,6 +3767,11 @@ export interface MultiExcelPreviewResponse {
 export interface MultiExcelApplyResponse {
   status: string;
   message: string;
+  summary?: {
+    rowsAdded: number;
+    duplicatesSkipped: number;
+    errors: number;
+  };
   results: Record<string, any>;
 }
 
