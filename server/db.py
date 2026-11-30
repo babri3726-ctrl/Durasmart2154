@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import logging
 import os
 import re
 import secrets
@@ -7,6 +8,8 @@ import sqlite3
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -453,6 +456,38 @@ def init_db(seed_state: dict[str, Any] | None = None):
                     ),
                 )
             conn.commit()
+
+        # Startup self-healing: purge duplicate vouchers matching same party, voucher_no, voucher_type, date, amounts
+        try:
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT party_id
+                FROM vouchers
+                WHERE voucher_no IS NOT NULL AND TRIM(voucher_no) != '' AND LOWER(TRIM(voucher_no)) NOT LIKE 'db-%'
+                GROUP BY party_id, LOWER(TRIM(voucher_no)), LOWER(TRIM(voucher_type)), voucher_date, debit_paise, credit_paise
+                HAVING COUNT(*) > 1
+            """)
+            dup_rows = cur.fetchall()
+            if dup_rows:
+                logger.info(f"Purging duplicate vouchers on startup across {len(dup_rows)} duplicate groups...")
+                cur.execute("""
+                    DELETE FROM vouchers
+                    WHERE rowid NOT IN (
+                        SELECT MIN(rowid)
+                        FROM vouchers
+                        GROUP BY party_id, LOWER(TRIM(voucher_no)), LOWER(TRIM(voucher_type)), voucher_date, debit_paise, credit_paise
+                    )
+                    AND voucher_no IS NOT NULL AND TRIM(voucher_no) != '' AND LOWER(TRIM(voucher_no)) NOT LIKE 'db-%'
+                """)
+                conn.commit()
+                # Recompute party balances for affected parties
+                affected_pids = set(r[0] for r in dup_rows if r[0])
+                for pid in affected_pids:
+                    recompute_party_balance(pid, conn)
+                conn.commit()
+                logger.info("Startup voucher deduplication and balance recomputation complete.")
+        except Exception as e:
+            logger.warning(f"Startup voucher deduplication error: {e}")
 
 
 def save_slip_image(order_id: str, image_data: str | None) -> str | None:
@@ -1842,8 +1877,16 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
     with get_connection() as conn:
         party_cache = build_party_cache(conn)
         cur = conn.cursor()
-        cur.execute("SELECT id FROM vouchers")
-        existing_v_ids = set(row[0] for row in cur.fetchall())
+
+        # Load existing voucher IDs and business signatures for idempotency (Rule 2)
+        cur.execute("SELECT id, party_id, LOWER(TRIM(voucher_no)), LOWER(TRIM(voucher_type)), voucher_date, debit_paise, credit_paise FROM vouchers")
+        existing_v_ids = set()
+        existing_signatures = set()
+        for row in cur.fetchall():
+            v_id_val, pid_val, vno_val, vtype_val, vdate_val, dr_val, cr_val = row
+            existing_v_ids.add(v_id_val)
+            clean_db_vno = "" if (vno_val.startswith("db-") or vno_val.startswith("jv-") or vno_val.startswith("bnk-")) else vno_val
+            existing_signatures.add((pid_val, clean_db_vno, vtype_val, vdate_val, dr_val, cr_val))
 
         for v in vouchers:
             v_id = v["id"]
@@ -1860,14 +1903,21 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
             if is_new:
                 new_parties_count += 1
             v["partyId"] = party_id
-            affected_party_ids.add(party_id)
 
             vch_no = (v.get("voucherNo") or "").strip()
+            clean_vno = re.sub(r'\(optional\)', '', vch_no, flags=re.IGNORECASE).strip().lower()
+            clean_vno_sig = "" if (clean_vno.startswith("db-") or clean_vno.startswith("jv-") or clean_vno.startswith("bnk-")) else clean_vno
             vch_type = (v.get("voucherType") or "Sales").strip()
             vch_date = v.get("voucherDate", now[:10])
             dr_paise = v.get("debitPaise", 0)
             cr_paise = v.get("creditPaise", 0)
             cur_book = v.get("bookSource", "")
+
+            # Rule 2: If an entry already exists in the panel database (same party, voucher_no, voucher_type, date, amounts), DO NOT write again
+            sig = (party_id, clean_vno_sig, vch_type.lower(), vch_date, dr_paise, cr_paise)
+            if sig in existing_signatures:
+                skipped += 1
+                continue
 
             cur.execute(
                 """
@@ -1893,6 +1943,8 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
             if cur.rowcount > 0:
                 inserted += 1
                 existing_v_ids.add(v_id)
+                existing_signatures.add(sig)
+                affected_party_ids.add(party_id)
             else:
                 skipped += 1
 
@@ -1902,6 +1954,7 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
         conn.commit()
 
     return {
+        "status": "success",
         "insertedCount": inserted,
         "skippedCount": skipped,
         "newPartiesCount": new_parties_count,

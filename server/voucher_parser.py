@@ -228,7 +228,7 @@ def parse_accounting_workbook(
             "total", "grand total", "(cancelled)", "opening balance"
         }
 
-        db_occ_counter: dict[Any, int] = {}
+        seen_daybook_entries = set()
         vouchers = []
         for tx in tx_blocks:
             r0, row0 = tx[0]
@@ -247,16 +247,16 @@ def parse_accounting_workbook(
             else:
                 vch_no = str(vch_no_val or "").strip()
 
+            clean_vno_str = re.sub(r'\(optional\)', '', str(vch_no or ''), flags=re.IGNORECASE).strip().lower()
+
             def make_vch_id(r, vdate, vtype, vno, pname, dr_p, cr_p):
                 clean_vno = re.sub(r'\(optional\)', '', str(vno or ''), flags=re.IGNORECASE).strip().lower()
                 clean_pname = pname.strip().lower()
-                occ_key = (vdate, vtype, clean_vno, clean_pname, dr_p, cr_p)
-                occ_idx = db_occ_counter[occ_key] = db_occ_counter.get(occ_key, 0) + 1
                 is_real = clean_vno and not clean_vno.startswith("db-")
                 if is_real:
-                    h_src = f"{vdate}:{vtype}:{clean_vno}:{clean_pname}:{dr_p}:{cr_p}:{occ_idx}"
+                    h_src = f"{vdate}:{vtype.lower()}:{clean_vno}:{clean_pname}:{dr_p}:{cr_p}"
                 else:
-                    h_src = f"Day Book:{r}:{vdate}:{vtype}:{vno}:{clean_pname}:{dr_p}:{cr_p}:{occ_idx}"
+                    h_src = f"Day Book:{r}:{vdate}:{vtype.lower()}:{vno}:{clean_pname}:{dr_p}:{cr_p}"
                 return f"VCH-{hashlib.md5(h_src.encode('utf-8')).hexdigest()[:16]}"
 
             if vt_lower == "sales":
@@ -285,6 +285,15 @@ def parse_accounting_workbook(
                     continue
 
                 dr_p = round(dr * 100)
+                clean_pname = pname.strip().lower()
+
+                # Rule 1: Intra-file duplicate check - read only once per file
+                if clean_vno_str and not clean_vno_str.startswith("db-"):
+                    entry_sig = (vch_date, "sales", clean_vno_str, clean_pname, dr_p, 0)
+                    if entry_sig in seen_daybook_entries:
+                        continue
+                    seen_daybook_entries.add(entry_sig)
+
                 v_id = make_vch_id(r0, vch_date, "Sales", vch_no or f"DB-{r0}", pname, dr_p, 0)
                 vouchers.append({
                     "id": v_id,
@@ -329,6 +338,15 @@ def parse_accounting_workbook(
                     continue
 
                 cr_p = round(cr * 100)
+                clean_pname = pname.strip().lower()
+
+                # Rule 1: Intra-file duplicate check - read only once per file
+                if clean_vno_str and not clean_vno_str.startswith("db-"):
+                    entry_sig = (vch_date, "purchase", clean_vno_str, clean_pname, 0, cr_p)
+                    if entry_sig in seen_daybook_entries:
+                        continue
+                    seen_daybook_entries.add(entry_sig)
+
                 v_id = make_vch_id(r0, vch_date, "Purchase", vch_no or f"DB-{r0}", pname, 0, cr_p)
                 vouchers.append({
                     "id": v_id,
@@ -369,7 +387,7 @@ def parse_accounting_workbook(
 
     vouchers = []
     skipped_count = 0
-    occurrence_counter: dict[Any, int] = {}
+    seen_ledger_entries = set()
 
     for r in range(header_row_idx + 1, ws.max_row + 1):
         date_cell = ws.cell(r, col_map["date"]).value
@@ -533,15 +551,26 @@ def parse_accounting_workbook(
 
         clean_vno_str = re.sub(r'\(optional\)', '', str(vch_no or ''), flags=re.IGNORECASE).strip().lower()
         clean_pname = party_name.strip().lower()
-        occ_key = (vch_date, vch_type, clean_vno_str, clean_pname, debit_paise, credit_paise)
-        occ_idx = occurrence_counter[occ_key] = occurrence_counter.get(occ_key, 0) + 1
-        hash_src = f"{vch_date}:{vch_type}:{clean_vno_str}:{clean_pname}:{debit_paise}:{credit_paise}:{occ_idx}"
+        vch_type_resolved = vch_type or ("Sales" if "Sales" in book_source else "Receipt")
+        vt_norm = vch_type_resolved.strip().lower()
+
+        # Rule 1: Intra-file duplicate check for real voucher numbers
+        if clean_vno_str and not clean_vno_str.startswith(("vch-", "row-")):
+            ledger_sig = (vch_date, vt_norm, clean_vno_str, clean_pname, debit_paise, credit_paise)
+            if ledger_sig in seen_ledger_entries:
+                continue
+            seen_ledger_entries.add(ledger_sig)
+
+        if clean_vno_str and not clean_vno_str.startswith(("vch-", "row-")):
+            hash_src = f"{vch_date}:{vt_norm}:{clean_vno_str}:{clean_pname}:{debit_paise}:{credit_paise}"
+        else:
+            hash_src = f"{book_source}:{r}:{vch_date}:{vt_norm}:{clean_pname}:{debit_paise}:{credit_paise}"
         vch_id = f"VCH-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:16]}"
 
         vouchers.append({
             "id": vch_id,
             "voucherNo": vch_no,
-            "voucherType": vch_type or ("Sales" if "Sales" in book_source else "Receipt"),
+            "voucherType": vch_type_resolved,
             "voucherDate": vch_date,
             "partyName": party_name,
             "partyId": party_id,
@@ -711,7 +740,7 @@ def parse_journal_register_workbook(filepath: str, file_sha256: str | None = Non
             return 0.0
 
     vouchers = []
-    jv_occ_counter: dict[Any, int] = {}
+    seen_jv_entries = set()
     for tx in tx_blocks:
         r0, v0 = tx[0]
         date_val = v0[0]
@@ -738,9 +767,15 @@ def parse_journal_register_workbook(filepath: str, file_sha256: str | None = Non
             narration = f"To {', '.join(c_names)} {vch_no}".strip() if c_names else vch_no
             clean_jv_no = re.sub(r'\(optional\)', '', str(vch_no or ''), flags=re.IGNORECASE).strip().lower()
             clean_pname = deb_party.strip().lower()
-            occ_key = ("JV-DR", vch_date, clean_jv_no, clean_pname, round(dr * 100))
-            occ_idx = jv_occ_counter[occ_key] = jv_occ_counter.get(occ_key, 0) + 1
-            hash_src = f"JV-DR:{vch_date}:{clean_jv_no}:{clean_pname}:{round(dr*100)}:{occ_idx}"
+            dr_p = round(dr * 100)
+            if clean_jv_no and not clean_jv_no.startswith("jv-"):
+                sig = ("jv-dr", vch_date, clean_jv_no, clean_pname, dr_p)
+                if sig in seen_jv_entries:
+                    continue
+                seen_jv_entries.add(sig)
+                hash_src = f"JV-DR:{vch_date}:{clean_jv_no}:{clean_pname}:{dr_p}"
+            else:
+                hash_src = f"JV-DR:{r}:{vch_date}:{clean_jv_no}:{clean_pname}:{dr_p}"
             vch_id = f"JV-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:16]}"
             vouchers.append({
                 "id": vch_id,
@@ -751,7 +786,7 @@ def parse_journal_register_workbook(filepath: str, file_sha256: str | None = Non
                 "partyId": "",
                 "partyType": "customer",
                 "narration": narration,
-                "debitPaise": round(dr * 100),
+                "debitPaise": dr_p,
                 "creditPaise": 0,
                 "debitAmount": dr,
                 "creditAmount": 0.0,
@@ -764,9 +799,15 @@ def parse_journal_register_workbook(filepath: str, file_sha256: str | None = Non
             narration = f"By {', '.join(d_names)} {vch_no}".strip() if d_names else vch_no
             clean_jv_no = re.sub(r'\(optional\)', '', str(vch_no or ''), flags=re.IGNORECASE).strip().lower()
             clean_pname = cred_party.strip().lower()
-            occ_key = ("JV-CR", vch_date, clean_jv_no, clean_pname, round(cr * 100))
-            occ_idx = jv_occ_counter[occ_key] = jv_occ_counter.get(occ_key, 0) + 1
-            hash_src = f"JV-CR:{vch_date}:{clean_jv_no}:{clean_pname}:{round(cr*100)}:{occ_idx}"
+            cr_p = round(cr * 100)
+            if clean_jv_no and not clean_jv_no.startswith("jv-"):
+                sig = ("jv-cr", vch_date, clean_jv_no, clean_pname, cr_p)
+                if sig in seen_jv_entries:
+                    continue
+                seen_jv_entries.add(sig)
+                hash_src = f"JV-CR:{vch_date}:{clean_jv_no}:{clean_pname}:{cr_p}"
+            else:
+                hash_src = f"JV-CR:{r}:{vch_date}:{clean_jv_no}:{clean_pname}:{cr_p}"
             vch_id = f"JV-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:16]}"
             vouchers.append({
                 "id": vch_id,
@@ -778,7 +819,7 @@ def parse_journal_register_workbook(filepath: str, file_sha256: str | None = Non
                 "partyType": "customer",
                 "narration": narration,
                 "debitPaise": 0,
-                "creditPaise": round(cr * 100),
+                "creditPaise": cr_p,
                 "debitAmount": 0.0,
                 "creditAmount": cr,
                 "bookSource": "Journal Register"
@@ -890,7 +931,7 @@ def parse_bank_workbook(
         period_text = datetime.now().strftime("%B %Y")
 
     vouchers = []
-    bank_occ_counter: dict[Any, int] = {}
+    seen_bank_entries = set()
     cur_parent = None
     opening_balance_paise = 0
 
@@ -992,9 +1033,17 @@ def parse_bank_workbook(
 
             clean_bnk_vno = re.sub(r'\(optional\)', '', str(vno or ''), flags=re.IGNORECASE).strip().lower()
             clean_part = part.strip().lower()
-            occ_key = (vch_date, v_type_assigned, clean_bnk_vno, clean_part, debit_paise, credit_paise)
-            occ_idx = bank_occ_counter[occ_key] = bank_occ_counter.get(occ_key, 0) + 1
-            hash_src = f"{vch_date}:{v_type_assigned}:{clean_bnk_vno}:{clean_part}:{debit_paise}:{credit_paise}:{occ_idx}"
+            vt_norm = v_type_assigned.strip().lower()
+
+            # Rule 1: Intra-file duplicate check for real voucher numbers
+            if clean_bnk_vno and not clean_bnk_vno.startswith(('hdfc-', 'yes-', 'cash-')):
+                sig = (vch_date, vt_norm, clean_bnk_vno, clean_part, debit_paise, credit_paise)
+                if sig in seen_bank_entries:
+                    continue
+                seen_bank_entries.add(sig)
+                hash_src = f"{vch_date}:{vt_norm}:{clean_bnk_vno}:{clean_part}:{debit_paise}:{credit_paise}"
+            else:
+                hash_src = f"BNK:{r}:{vch_date}:{vt_norm}:{clean_part}:{debit_paise}:{credit_paise}"
             vch_id = f"BNK-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:16]}"
 
             vouchers.append({
@@ -1078,6 +1127,10 @@ def parse_bank_workbook(
 
             clean_child_vno = re.sub(r'\(optional\)', '', str(cur_parent.get('vno') or ''), flags=re.IGNORECASE).strip().lower()
             if clean_child_vno and not clean_child_vno.startswith(('hdfc-', 'yes-', 'cash-')):
+                sig = (cur_parent['date'], v_type_assigned.lower(), clean_child_vno, part.strip().lower(), debit_paise, credit_paise)
+                if sig in seen_bank_entries:
+                    continue
+                seen_bank_entries.add(sig)
                 hash_src = f"{bank_source}:{cur_parent['date']}:{v_type_assigned}:{clean_child_vno}:{part.strip().lower()}:{debit_paise}:{credit_paise}"
             else:
                 hash_src = f"{bank_source}:{cur_parent['row']}:{r}:{cur_parent['date']}:{v_type_assigned}:{cur_parent['vno']}:{part}:{debit_paise}:{credit_paise}"
