@@ -317,6 +317,10 @@ try:
         db.sync_opening_balances_from_trial_balance()
     except Exception as e:
         print(f"Warning: Failed to sync opening balances from trial balance: {e}")
+    try:
+        db.clean_existing_synthetic_duplicate_vouchers()
+    except Exception as e:
+        print(f"Warning: Failed to clean duplicate synthetic vouchers: {e}")
     _persisted = db.load_all_persisted_state()
     if _persisted.get("orders"):
         STATE["orders"] = _persisted["orders"]
