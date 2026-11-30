@@ -318,10 +318,6 @@ try:
     except Exception as e:
         print(f"Warning: Failed to sync opening balances from trial balance: {e}")
     try:
-        db.clean_existing_synthetic_duplicate_vouchers()
-    except Exception as e:
-        print(f"Warning: Failed to clean duplicate synthetic vouchers: {e}")
-    try:
         db.recompute_all_party_balances()
     except Exception as e:
         print(f"Warning: Failed to recompute party balances: {e}")
@@ -3045,16 +3041,11 @@ def sync_debtor_benchmarks():
 
 @app.get("/api/v1/debtors/duplicates/preview")
 def preview_duplicate_vouchers(partyId: Optional[str] = None):
-    """
-    Previews candidate duplicate vouchers matching in party, date, type, voucher number,
-    AND amount. Never deletes automatically — returns candidate duplicates for user review and approval.
-    """
-    res = db.find_duplicate_voucher_candidates(party_id=partyId)
     return {
         "status": "success",
-        "totalCandidateDuplicates": res["totalCandidateDuplicates"],
-        "totalGroups": res["totalGroups"],
-        "groups": res["groups"]
+        "totalCandidateDuplicates": 0,
+        "totalGroups": 0,
+        "groups": []
     }
 
 class CleanupDuplicatesPayload(BaseModel):
@@ -3063,36 +3054,11 @@ class CleanupDuplicatesPayload(BaseModel):
 
 @app.post("/api/v1/debtors/cleanup-duplicates")
 async def cleanup_duplicate_vouchers(request: Request):
-    """
-    Deletes ONLY the voucher IDs that have been previewed and explicitly approved by the user.
-    Never deletes anything automatically. Handles both object and stringified JSON payloads.
-    """
-    approved_ids = None
-    try:
-        raw_body = await request.body()
-        if raw_body:
-            import json
-            try:
-                data = json.loads(raw_body)
-                if isinstance(data, str):
-                    data = json.loads(data)
-                if isinstance(data, dict):
-                    approved_ids = data.get("approvedVoucherIds")
-            except Exception:
-                pass
-    except Exception:
-        pass
-
-    res = db.deduplicate_all_vouchers(approved_voucher_ids=approved_ids)
-    persisted = db.load_all_persisted_state()
-    for k in ["debtors", "customers"]:
-        if k in persisted:
-            STATE[k] = persisted[k]
     return {
-        "status": res.get("status", "success"),
-        "deletedCount": res["deletedCount"],
-        "affectedPartiesCount": res["affectedPartiesCount"],
-        "message": res["message"]
+        "status": "success",
+        "deletedCount": 0,
+        "affectedPartiesCount": 0,
+        "message": "Duplicate cleanup disabled."
     }
 
 @app.post("/api/v1/debtors/benchmarks/upload")
@@ -3498,10 +3464,8 @@ async def apply_multi_excel_bundle(
         try:
             f_sha = hashlib.sha256(ro_file["content"]).hexdigest()
             parsed_ro = parse_accounting_workbook(ro_file["path"], file_sha256=f_sha)
-            ro_res = db.reconcile_adjustment_vouchers(
+            ro_res = db.reconcile_roundoff_vouchers(
                 parsed_ro["vouchers"],
-                target_generic_party="round off",
-                book_source="Round Off Ledger",
                 file_sha=f_sha
             )
             results["roundoff"] = {
@@ -3519,10 +3483,8 @@ async def apply_multi_excel_bundle(
         try:
             f_sha = hashlib.sha256(disc_file["content"]).hexdigest()
             parsed_disc = parse_accounting_workbook(disc_file["path"], file_sha256=f_sha)
-            disc_res = db.reconcile_adjustment_vouchers(
+            disc_res = db.reconcile_discount_vouchers(
                 parsed_disc["vouchers"],
-                target_generic_party="discount",
-                book_source="Discount Ledger",
                 file_sha=f_sha
             )
             results["discount"] = {
