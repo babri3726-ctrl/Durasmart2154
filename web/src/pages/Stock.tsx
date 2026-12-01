@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Card, PageHeader, Tabs } from '../components/ui/Card';
 import StockKpiStrip from '../components/stock/StockKpiStrip';
-import StockMaterialList from '../components/stock/StockMaterialList';
-import StockUpvc from '../components/stock/StockUpvc';
+import StockExcelMetalView from '../components/stock/StockExcelMetalView';
+import StockExcelUpvcView from '../components/stock/StockExcelUpvcView';
 import StockSyncView from '../components/stock/StockSyncView';
 import type { StockView } from '../lib/stockView';
 import { serverHost } from '../lib/serverApi';
@@ -48,28 +48,7 @@ function MetalSteelView({ initialSub = 'all' }: { initialSub?: MetalSubCategory 
         </div>
       </div>
 
-      <StockMaterialList
-        key={subCategory}
-        categoryKey={subCategory === 'all' ? undefined : subCategory}
-        heading={
-          subCategory === 'all'
-            ? 'Metal & Steel Stock (Sheet: TOTAL STOCK)'
-            : subCategory === 'steel-coil'
-            ? 'Steel Coil (Slit) Stock'
-            : subCategory === 'profile-kanda'
-            ? 'Profile / Kanda Stock'
-            : 'GP Sheet Stock'
-        }
-        description={
-          subCategory === 'all'
-            ? 'All metal materials (slit coils, profile/kanda, and GP sheets) as applied from the verified TOTAL STOCK sheet.'
-            : subCategory === 'steel-coil'
-            ? 'Slit coils by size and company (JSW, APL, KAMDHENU, TATA, AMNS, etc.).'
-            : subCategory === 'profile-kanda'
-            ? 'Profile and kanda sections with exact reported weights.'
-            : 'Galvanized plain (GP) sheet inventory.'
-        }
-      />
+      <StockExcelMetalView subCategory={subCategory} />
     </div>
   );
 }
@@ -137,29 +116,22 @@ export default function Stock() {
         {activeTab === 'steel' && <MetalSteelView key={initialMetalSub} initialSub={initialMetalSub} />}
 
         {activeTab === 'upvc' && (
-          <StockUpvc
-            key="upvc"
-            mode={
+          <StockExcelUpvcView
+            key={view}
+            initialSection={
               view === 'upvc-new'
                 ? 'new'
                 : view === 'upvc-old'
                 ? 'old'
                 : view === 'upvc-waste'
                 ? 'waste'
-                : null
+                : 'ALL'
             }
-            heading="UPVC Roofing Stock"
-            description="Consolidated UPVC Roofing stock: New Standard, Old, and Waste with real-time Color & Length Matrix."
           />
         )}
 
         {activeTab === 'accessories' && (
-          <StockMaterialList
-            key="accessories"
-            categoryKey="upvc-item"
-            heading="UPVC Accessories Stock"
-            description="Ridge, Jhallar, Caps, and Hira Ridge synchronized by color and group from the approved accessories sheet."
-          />
+          <StockExcelUpvcView key="accessories" initialSection="items" />
         )}
 
         {activeTab === 'sync' && <StockSyncView key="sync" />}

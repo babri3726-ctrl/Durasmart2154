@@ -1351,4 +1351,79 @@ class ApiSyncService {
       return null;
     }
   }
+
+  // ── Stock Inventory Cache & Endpoints ─────────────────────────────────────
+  static Map<String, dynamic>? cachedStockSummary;
+  static List<Map<String, dynamic>>? cachedStockUpvc;
+
+  /// Fetches live stock summary from /api/v1/stock/summary using shared keep-alive client.
+  static Future<Map<String, dynamic>?> fetchStockSummary() async {
+    final host = await resolveWorkingHost();
+    if (host == null) return null;
+    try {
+      final req = await _sharedClient.getUrl(Uri.parse('$host/api/v1/stock/summary'));
+      if (authToken != null) {
+        req.headers.set('Authorization', 'Bearer $authToken');
+      }
+      final resp = await req.close();
+      if (resp.statusCode == 200) {
+        final body = await resp.transform(utf8.decoder).join();
+        final data = jsonDecode(body);
+        if (data is Map<String, dynamic>) {
+          cachedStockSummary = data;
+          return data;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Fetches UPVC matrix rows from /api/v1/stock/upvc using shared keep-alive client.
+  static Future<List<Map<String, dynamic>>?> fetchStockUpvc() async {
+    final host = await resolveWorkingHost();
+    if (host == null) return null;
+    try {
+      final req = await _sharedClient.getUrl(Uri.parse('$host/api/v1/stock/upvc'));
+      if (authToken != null) {
+        req.headers.set('Authorization', 'Bearer $authToken');
+      }
+      final resp = await req.close();
+      if (resp.statusCode == 200) {
+        final body = await resp.transform(utf8.decoder).join();
+        final data = jsonDecode(body);
+        if (data is Map<String, dynamic> && data['rows'] is List) {
+          final rows = (data['rows'] as List)
+              .whereType<Map>()
+              .map((r) => Map<String, dynamic>.from(r))
+              .toList();
+          cachedStockUpvc = rows;
+          return rows;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Triggers 1-Click OneDrive Stock Sync via /api/v1/imports/excel/stock-watch/sync.
+  static Future<bool> triggerStockSync() async {
+    final host = await resolveWorkingHost();
+    if (host == null) return false;
+    try {
+      final req = await _sharedClient.postUrl(
+        Uri.parse('$host/api/v1/imports/excel/stock-watch/sync'),
+      );
+      if (authToken != null) {
+        req.headers.set('Authorization', 'Bearer $authToken');
+      }
+      final resp = await req.close();
+      await resp.drain<void>();
+      return resp.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
 }
