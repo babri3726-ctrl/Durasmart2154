@@ -313,14 +313,6 @@ except Exception as e:
 # Hydrate SQLite Persistent Database
 try:
     db.init_db(STATE)
-    try:
-        db.sync_opening_balances_from_trial_balance()
-    except Exception as e:
-        print(f"Warning: Failed to sync opening balances from trial balance: {e}")
-    try:
-        db.recompute_all_party_balances()
-    except Exception as e:
-        print(f"Warning: Failed to recompute party balances: {e}")
     _persisted = db.load_all_persisted_state()
     if _persisted.get("orders"):
         STATE["orders"] = _persisted["orders"]

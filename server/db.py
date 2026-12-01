@@ -1081,7 +1081,7 @@ def sync_opening_balances_from_trial_balance(filepath: str | None = None, conn =
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if not filepath:
         candidates = [
-            "trial balance.xlsx", "trial_balance.xlsx", "TRIAL_BALANCE.xlsx", "opening.xlsx", "op.xlsx"
+            "op.xlsx", "trial balance.xlsx", "trial_balance.xlsx", "TRIAL_BALANCE.xlsx", "opening.xlsx"
         ]
         for cand in candidates:
             for p in [os.path.join(base_dir, cand), os.path.join(base_dir, "data", cand), os.path.join(base_dir, "data", "imports", cand)]:
