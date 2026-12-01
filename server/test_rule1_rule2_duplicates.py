@@ -255,3 +255,92 @@ def test_zero_balance_clears_tally_benchmarks_and_prevents_double_balance(tmp_pa
         assert party_after["balance"] == 30000.0
     finally:
         db.DB_PATH = orig_db
+
+
+def test_individual_ledger_only_imports_missing_entries(tmp_path):
+    """
+    Uploading an individual customer ledger must ONLY import entries not already present
+    in the panel database (skipping existing Day Book / Bank entries).
+    """
+    import shutil
+    from fastapi.testclient import TestClient
+    from server.main import app
+
+    orig_db = db.DB_PATH
+    test_db = str(tmp_path / "test_indiv_ledger.db")
+    shutil.copy2(orig_db, test_db)
+    db.DB_PATH = test_db
+    try:
+        client = TestClient(app)
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO parties (id, name, state, balance_paise) VALUES ('TEST-INDIV-1', 'TEST RULE INDIV STEEL', 'Punjab', 5000000)"
+            )
+            # Pre-existing entries from Day Book: Sales #101 (Rs 50,000) and Receipt #55 (Rs 10,000)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO vouchers
+                (id, voucher_no, voucher_type, voucher_date, party_name, party_id, debit_paise, credit_paise, book_source, created_at)
+                VALUES ('VCH-EX-101', '101', 'Sales', '2026-04-01', 'TEST RULE INDIV STEEL', 'TEST-INDIV-1', 5000000, 0, 'Day Book', '2026-04-01T00:00:00')
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO vouchers
+                (id, voucher_no, voucher_type, voucher_date, party_name, party_id, debit_paise, credit_paise, book_source, created_at)
+                VALUES ('VCH-EX-55', '55', 'Receipt', '2026-04-02', 'TEST RULE INDIV STEEL', 'TEST-INDIV-1', 0, 1000000, 'Day Book', '2026-04-02T00:00:00')
+                """
+            )
+            conn.commit()
+
+        # Build an individual Customer Ledger Excel containing:
+        # 1. Sales #101 (Rs 50,000) -> ALREADY IN PANEL (must be skipped)
+        # 2. Receipt with blank vch_no on 2026-04-02 (Rs 10,000) -> ALREADY IN PANEL (must be skipped)
+        # 3. Sales #102 (Rs 25,000) -> NEW (must be imported!)
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Ledger"
+        ws.append(["Dura Ldh -"])
+        ws.append(["TEST RULE INDIV STEEL"])
+        ws.append(["Ledger Account"])
+        ws.append(["1-Apr-26 to 30-Nov-26"])
+        ws.append(["Date", "Particulars", "Vch Type", "Vch No.", "Debit", "Credit"])
+        ws.append(["01-Apr-26", "To Sales Dura", "Sales", "101", 50000, None])
+        ws.append(["02-Apr-26", "By KHAN CASH", "Receipt", "", None, 10000])
+        ws.append(["05-Apr-26", "To Sales Dura", "Sales", "102", 25000, None])
+
+        bio = io.BytesIO()
+        wb.save(bio)
+        ledger_bytes = bio.getvalue()
+
+        # Test via /api/v1/debtors/{id}/upload-ledger
+        res = client.post(
+            "/api/v1/debtors/TEST-INDIV-1/upload-ledger",
+            files={"file": ("indiv_ledger.xlsx", ledger_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["insertedCount"] == 1, f"Expected only 1 new entry imported, got {body}"
+        assert body["skippedCount"] == 2, f"Expected 2 existing entries skipped, got {body}"
+
+        # Total vouchers for party must be 3 (50k + 25k - 10k = 65k)
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*), COALESCE(SUM(debit_paise),0), COALESCE(SUM(credit_paise),0) FROM vouchers WHERE party_id = 'TEST-INDIV-1'")
+            cnt, dr_sum, cr_sum = cur.fetchone()
+            assert cnt == 3
+            assert dr_sum == 7500000
+            assert cr_sum == 1000000
+            cur.execute("SELECT balance_paise FROM parties WHERE id = 'TEST-INDIV-1'")
+            assert cur.fetchone()[0] == 6500000
+
+        # Re-upload same individual ledger -> 0 inserted, 3 skipped
+        res2 = client.post(
+            "/api/v1/debtors/TEST-INDIV-1/upload-ledger",
+            files={"file": ("indiv_ledger.xlsx", ledger_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        assert res2.status_code == 200
+        assert res2.json()["insertedCount"] == 0
+        assert res2.json()["skippedCount"] == 3
+    finally:
+        db.DB_PATH = orig_db

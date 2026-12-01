@@ -3497,10 +3497,7 @@ async def apply_multi_excel_bundle(
                 if vchs:
                     c_name = parsed_c.get("customerName") or vchs[0]["partyName"]
                     with db.get_connection() as conn:
-                        pid, _ = db.find_or_create_party_by_name(conn, c_name)
-                        ob_paise = parsed_c.get("openingBalancePaise", 0)
-                        # Opening balances are strictly authoritative from debtor balance.xlsx only
-                        conn.execute("DELETE FROM vouchers WHERE party_id = ?", (pid,))
+                        db.find_or_create_party_by_name(conn, c_name)
                         conn.commit()
                     res = db.save_vouchers_batch(vchs, file_sha=f_sha)
                     results["customerLedgers"].append({

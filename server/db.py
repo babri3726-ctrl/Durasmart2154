@@ -1142,22 +1142,54 @@ def apply_single_party_ledger(party_id: str, filepath_or_bytes: str | bytes, fil
 
         # Opening balances are strictly preserved from debtor balance.xlsx and never modified by individual ledgers
 
-        # Smart merge authoritative vouchers: do NOT wipe existing vouchers indiscriminately.
-        # When voucher numbers are the same, amounts MUST ALSO MATCH!
-        # If amounts differ (e.g. split journal entries on the same voucher like 7 Lakh and 3 Lakh),
-        # they are distinct entries and must NEVER overwrite or delete each other.
+        # Load existing voucher IDs and signatures for this party so we ONLY import entries not already present
+        cur.execute(
+            "SELECT id, LOWER(TRIM(voucher_no)), LOWER(TRIM(voucher_type)), voucher_date, debit_paise, credit_paise FROM vouchers WHERE party_id = ?",
+            (party_id,)
+        )
+        existing_v_ids = set()
+        existing_signatures = set()
+        existing_all_no_vno = set()
+        existing_blank_no_vno = set()
+        for row in cur.fetchall():
+            eid, evno, evtype, edate, edr, ecr = row
+            existing_v_ids.add(eid)
+            clean_evno = re.sub(r'\(optional\)', '', evno or '', flags=re.IGNORECASE).strip().lower()
+            clean_evno_sig = "" if (not clean_evno or clean_evno.startswith(("db-", "jv-", "bnk-", "vch-", "row-"))) else clean_evno
+            existing_signatures.add((clean_evno_sig, evtype, edate, edr, ecr))
+            no_vno_sig = (evtype, edate, edr, ecr)
+            existing_all_no_vno.add(no_vno_sig)
+            if not clean_evno_sig:
+                existing_blank_no_vno.add(no_vno_sig)
+
         now_iso = datetime.now().isoformat()
+        inserted = 0
+        skipped = 0
         for v in vchs:
             v_no = (v.get("voucherNo") or "").strip()
+            clean_vno = re.sub(r'\(optional\)', '', v_no, flags=re.IGNORECASE).strip().lower()
+            clean_vno_sig = "" if (not clean_vno or clean_vno.startswith(("db-", "jv-", "bnk-", "vch-", "row-"))) else clean_vno
             v_date = v.get("voucherDate", "")
-            v_type = v.get("voucherType", "Sales")
+            v_type = (v.get("voucherType") or "Sales").strip()
             dr_p = v.get("debitPaise", 0)
             cr_p = v.get("creditPaise", 0)
             narr = v.get("narration", "")
             vid = v.get("id") or f"VCH-AUTH-{uuid.uuid4().hex[:12]}"
+
+            sig = (clean_vno_sig, v_type.lower(), v_date, dr_p, cr_p)
+            no_vno_sig = (v_type.lower(), v_date, dr_p, cr_p)
+            if (
+                vid in existing_v_ids
+                or sig in existing_signatures
+                or (not clean_vno_sig and no_vno_sig in existing_all_no_vno)
+                or (no_vno_sig in existing_blank_no_vno)
+            ):
+                skipped += 1
+                continue
+
             cur.execute(
                 """
-                INSERT OR REPLACE INTO vouchers 
+                INSERT OR IGNORE INTO vouchers 
                 (id, voucher_no, voucher_type, voucher_date, party_name, party_id, debit_paise, credit_paise, narration, book_source, file_sha256, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
@@ -1176,6 +1208,15 @@ def apply_single_party_ledger(party_id: str, filepath_or_bytes: str | bytes, fil
                     now_iso,
                 )
             )
+            if cur.rowcount > 0:
+                inserted += 1
+                existing_v_ids.add(vid)
+                existing_signatures.add(sig)
+                existing_all_no_vno.add(no_vno_sig)
+                if not clean_vno_sig:
+                    existing_blank_no_vno.add(no_vno_sig)
+            else:
+                skipped += 1
 
         # Mark authoritative ledger = 1, tally_status = 'verified', diff = 0
         final_closing = expected_closing if expected_closing != 0 else None
@@ -1201,7 +1242,9 @@ def apply_single_party_ledger(party_id: str, filepath_or_bytes: str | bytes, fil
         "status": "success",
         "partyId": party_id,
         "partyName": party_name,
-        "vouchersApplied": len(vchs),
+        "vouchersApplied": inserted,
+        "insertedCount": inserted,
+        "skippedCount": skipped,
         "newBalancePaise": new_bal,
         "newBalanceFormatted": f"{new_bal / 100.0:,.2f}",
         "openingBalancePaise": ob_paise,
@@ -1859,11 +1902,18 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
         cur.execute("SELECT id, party_id, LOWER(TRIM(voucher_no)), LOWER(TRIM(voucher_type)), voucher_date, debit_paise, credit_paise FROM vouchers")
         existing_v_ids = set()
         existing_signatures = set()
+        existing_all_no_vno = set()
+        existing_blank_no_vno = set()
         for row in cur.fetchall():
             v_id_val, pid_val, vno_val, vtype_val, vdate_val, dr_val, cr_val = row
             existing_v_ids.add(v_id_val)
-            clean_db_vno = "" if (vno_val.startswith("db-") or vno_val.startswith("jv-") or vno_val.startswith("bnk-")) else vno_val
+            clean_db_vno = re.sub(r'\(optional\)', '', vno_val or '', flags=re.IGNORECASE).strip().lower()
+            clean_db_vno = "" if (not clean_db_vno or clean_db_vno.startswith(("db-", "jv-", "bnk-", "vch-", "row-"))) else clean_db_vno
             existing_signatures.add((pid_val, clean_db_vno, vtype_val, vdate_val, dr_val, cr_val))
+            no_vno_sig = (pid_val, vtype_val, vdate_val, dr_val, cr_val)
+            existing_all_no_vno.add(no_vno_sig)
+            if not clean_db_vno:
+                existing_blank_no_vno.add(no_vno_sig)
 
         for v in vouchers:
             v_id = v["id"]
@@ -1883,7 +1933,7 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
 
             vch_no = (v.get("voucherNo") or "").strip()
             clean_vno = re.sub(r'\(optional\)', '', vch_no, flags=re.IGNORECASE).strip().lower()
-            clean_vno_sig = "" if (clean_vno.startswith("db-") or clean_vno.startswith("jv-") or clean_vno.startswith("bnk-")) else clean_vno
+            clean_vno_sig = "" if (not clean_vno or clean_vno.startswith(("db-", "jv-", "bnk-", "vch-", "row-"))) else clean_vno
             vch_type = (v.get("voucherType") or "Sales").strip()
             vch_date = v.get("voucherDate", now[:10])
             dr_paise = v.get("debitPaise", 0)
@@ -1892,7 +1942,12 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
 
             # Rule 2: If an entry already exists in the panel database (same party, voucher_no, voucher_type, date, amounts), DO NOT write again
             sig = (party_id, clean_vno_sig, vch_type.lower(), vch_date, dr_paise, cr_paise)
-            if sig in existing_signatures:
+            no_vno_sig = (party_id, vch_type.lower(), vch_date, dr_paise, cr_paise)
+            if (
+                sig in existing_signatures
+                or (not clean_vno_sig and no_vno_sig in existing_all_no_vno)
+                or (no_vno_sig in existing_blank_no_vno)
+            ):
                 skipped += 1
                 continue
 
@@ -1921,6 +1976,9 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
                 inserted += 1
                 existing_v_ids.add(v_id)
                 existing_signatures.add(sig)
+                existing_all_no_vno.add(no_vno_sig)
+                if not clean_vno_sig:
+                    existing_blank_no_vno.add(no_vno_sig)
                 affected_party_ids.add(party_id)
             else:
                 skipped += 1
