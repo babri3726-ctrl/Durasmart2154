@@ -449,7 +449,7 @@ def parse_accounting_workbook(
 
     vouchers = []
     skipped_count = 0
-    seen_ledger_entries = set()
+    seen_ledger_counts: dict[tuple, int] = {}
 
     for r in range(header_row_idx + 1, ws.max_row + 1):
         date_cell = ws.cell(r, col_map["date"]).value
@@ -620,14 +620,19 @@ def parse_accounting_workbook(
         vt_norm = vch_type_resolved.strip().lower()
 
         # Rule 1: Intra-file duplicate check for real voucher numbers
+        # Note: Individual Customer Ledgers (is_customer_ledger=True) are authoritative Tally exports
+        # where a party can legitimately have two separate vouchers with the same Vch No. on the same day.
+        occ_idx = 0
         if clean_vno_str and not clean_vno_str.startswith(("vch-", "row-")):
             ledger_sig = (vch_date, vt_norm, clean_vno_str, clean_pname, debit_paise, credit_paise)
-            if ledger_sig in seen_ledger_entries:
+            occ_idx = seen_ledger_counts.get(ledger_sig, 0)
+            if not is_customer_ledger and occ_idx > 0:
                 continue
-            seen_ledger_entries.add(ledger_sig)
+            seen_ledger_counts[ledger_sig] = occ_idx + 1
 
         if clean_vno_str and not clean_vno_str.startswith(("vch-", "row-")):
-            hash_src = f"{vch_date}:{vt_norm}:{clean_vno_str}:{clean_pname}:{debit_paise}:{credit_paise}"
+            base_hash_src = f"{vch_date}:{vt_norm}:{clean_vno_str}:{clean_pname}:{debit_paise}:{credit_paise}"
+            hash_src = base_hash_src if occ_idx == 0 else f"{base_hash_src}:occ{occ_idx}"
         else:
             hash_src = f"{book_source}:{r}:{vch_date}:{vt_norm}:{clean_pname}:{debit_paise}:{credit_paise}"
         vch_id = f"VCH-{hashlib.md5(hash_src.encode('utf-8')).hexdigest()[:16]}"

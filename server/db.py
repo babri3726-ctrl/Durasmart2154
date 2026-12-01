@@ -358,6 +358,7 @@ def init_db(seed_state: dict[str, Any] | None = None):
             "CREATE INDEX IF NOT EXISTS idx_parties_party_type ON parties (party_type)",
             "CREATE INDEX IF NOT EXISTS idx_opening_balances_cust ON opening_balances (customer_id)",
             "CREATE INDEX IF NOT EXISTS idx_vouchers_party_date ON vouchers (party_id, voucher_date)",
+            "CREATE INDEX IF NOT EXISTS idx_vouchers_type_date ON vouchers (voucher_type, voucher_date)",
             "CREATE INDEX IF NOT EXISTS idx_vouchers_dedup ON vouchers (voucher_date, voucher_type, debit_paise, credit_paise)",
             "CREATE INDEX IF NOT EXISTS idx_vouchers_book_source ON vouchers (book_source)",
             "CREATE INDEX IF NOT EXISTS idx_vouchers_party_name ON vouchers (party_name)",
@@ -458,12 +459,15 @@ def init_db(seed_state: dict[str, Any] | None = None):
             conn.commit()
 
         # Startup self-healing: purge duplicate vouchers matching same party, voucher_no, voucher_type, date, amounts
+        # Preserve authoritative customer ledgers (which can legitimately have repeated Vch No. on the same day).
         try:
             cur = conn.cursor()
             cur.execute("""
                 SELECT party_id
                 FROM vouchers
                 WHERE voucher_no IS NOT NULL AND TRIM(voucher_no) != '' AND LOWER(TRIM(voucher_no)) NOT LIKE 'db-%'
+                  AND COALESCE(book_source, '') NOT LIKE 'Customer Ledger:%'
+                  AND party_id NOT IN (SELECT id FROM parties WHERE has_authoritative_ledger = 1)
                 GROUP BY party_id, LOWER(TRIM(voucher_no)), LOWER(TRIM(voucher_type)), voucher_date, debit_paise, credit_paise
                 HAVING COUNT(*) > 1
             """)
@@ -478,6 +482,8 @@ def init_db(seed_state: dict[str, Any] | None = None):
                         GROUP BY party_id, LOWER(TRIM(voucher_no)), LOWER(TRIM(voucher_type)), voucher_date, debit_paise, credit_paise
                     )
                     AND voucher_no IS NOT NULL AND TRIM(voucher_no) != '' AND LOWER(TRIM(voucher_no)) NOT LIKE 'db-%'
+                    AND COALESCE(book_source, '') NOT LIKE 'Customer Ledger:%'
+                    AND party_id NOT IN (SELECT id FROM parties WHERE has_authoritative_ledger = 1)
                 """)
                 conn.commit()
                 # Recompute party balances for affected parties
@@ -1142,25 +1148,27 @@ def apply_single_party_ledger(party_id: str, filepath_or_bytes: str | bytes, fil
 
         # Opening balances are strictly preserved from debtor balance.xlsx and never modified by individual ledgers
 
-        # Load existing voucher IDs and signatures for this party so we ONLY import entries not already present
+        # Load existing voucher IDs and signature counts (1-to-1 multiplicity) for this party
+        # so we ONLY import entries not already present while preserving legitimate repeated Vch Nos.
+        from collections import Counter
         cur.execute(
             "SELECT id, LOWER(TRIM(voucher_no)), LOWER(TRIM(voucher_type)), voucher_date, debit_paise, credit_paise FROM vouchers WHERE party_id = ?",
             (party_id,)
         )
         existing_v_ids = set()
-        existing_signatures = set()
-        existing_all_no_vno = set()
-        existing_blank_no_vno = set()
+        existing_signatures: Counter = Counter()
+        existing_all_no_vno: Counter = Counter()
+        existing_blank_no_vno: Counter = Counter()
         for row in cur.fetchall():
             eid, evno, evtype, edate, edr, ecr = row
             existing_v_ids.add(eid)
             clean_evno = re.sub(r'\(optional\)', '', evno or '', flags=re.IGNORECASE).strip().lower()
             clean_evno_sig = "" if (not clean_evno or clean_evno.startswith(("db-", "jv-", "bnk-", "vch-", "row-"))) else clean_evno
-            existing_signatures.add((clean_evno_sig, evtype, edate, edr, ecr))
+            existing_signatures[(clean_evno_sig, evtype, edate, edr, ecr)] += 1
             no_vno_sig = (evtype, edate, edr, ecr)
-            existing_all_no_vno.add(no_vno_sig)
+            existing_all_no_vno[no_vno_sig] += 1
             if not clean_evno_sig:
-                existing_blank_no_vno.add(no_vno_sig)
+                existing_blank_no_vno[no_vno_sig] += 1
 
         now_iso = datetime.now().isoformat()
         inserted = 0
@@ -1178,12 +1186,35 @@ def apply_single_party_ledger(party_id: str, filepath_or_bytes: str | bytes, fil
 
             sig = (clean_vno_sig, v_type.lower(), v_date, dr_p, cr_p)
             no_vno_sig = (v_type.lower(), v_date, dr_p, cr_p)
-            if (
-                vid in existing_v_ids
-                or sig in existing_signatures
-                or (not clean_vno_sig and no_vno_sig in existing_all_no_vno)
-                or (no_vno_sig in existing_blank_no_vno)
-            ):
+            matched = False
+            if vid in existing_v_ids:
+                existing_v_ids.discard(vid)
+                if existing_signatures[sig] > 0:
+                    existing_signatures[sig] -= 1
+                if existing_all_no_vno[no_vno_sig] > 0:
+                    existing_all_no_vno[no_vno_sig] -= 1
+                if not clean_vno_sig and existing_blank_no_vno[no_vno_sig] > 0:
+                    existing_blank_no_vno[no_vno_sig] -= 1
+                matched = True
+            elif existing_signatures[sig] > 0:
+                existing_signatures[sig] -= 1
+                if existing_all_no_vno[no_vno_sig] > 0:
+                    existing_all_no_vno[no_vno_sig] -= 1
+                if not clean_vno_sig and existing_blank_no_vno[no_vno_sig] > 0:
+                    existing_blank_no_vno[no_vno_sig] -= 1
+                matched = True
+            elif not clean_vno_sig and existing_all_no_vno[no_vno_sig] > 0:
+                existing_all_no_vno[no_vno_sig] -= 1
+                if existing_blank_no_vno[no_vno_sig] > 0:
+                    existing_blank_no_vno[no_vno_sig] -= 1
+                matched = True
+            elif existing_blank_no_vno[no_vno_sig] > 0:
+                existing_blank_no_vno[no_vno_sig] -= 1
+                if existing_all_no_vno[no_vno_sig] > 0:
+                    existing_all_no_vno[no_vno_sig] -= 1
+                matched = True
+
+            if matched:
                 skipped += 1
                 continue
 
@@ -1211,32 +1242,48 @@ def apply_single_party_ledger(party_id: str, filepath_or_bytes: str | bytes, fil
             if cur.rowcount > 0:
                 inserted += 1
                 existing_v_ids.add(vid)
-                existing_signatures.add(sig)
-                existing_all_no_vno.add(no_vno_sig)
-                if not clean_vno_sig:
-                    existing_blank_no_vno.add(no_vno_sig)
             else:
                 skipped += 1
 
-        # Mark authoritative ledger = 1, tally_status = 'verified', diff = 0
+        # Mark authoritative ledger = 1; preserve existing ground-truth tally_closing_paise if already set
         final_closing = expected_closing if expected_closing != 0 else None
         conn.execute("""
             UPDATE parties
             SET has_authoritative_ledger = 1,
                 tally_status = 'verified',
                 tally_diff_paise = 0,
-                tally_closing_paise = COALESCE(?, tally_closing_paise)
+                tally_closing_paise = COALESCE(tally_closing_paise, ?)
             WHERE id = ?
         """, (final_closing, party_id))
         conn.commit()
 
     recompute_party_balance(party_id)
 
-    # Re-fetch new balance
+    # Re-fetch new balance, tally status, and authoritative opening balance
     with get_connection() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT balance_paise FROM parties WHERE id = ?", (party_id,))
-        new_bal = cur.fetchone()[0] or 0
+        cur.execute("SELECT balance_paise, tally_status, tally_diff_paise FROM parties WHERE id = ?", (party_id,))
+        p_info = cur.fetchone()
+        new_bal = (p_info[0] or 0) if p_info else 0
+        t_status = (p_info[1] or "verified") if p_info else "verified"
+        t_diff = (p_info[2] or 0) if p_info else 0
+        cur.execute(
+            """
+            SELECT amount_paise, direction
+            FROM opening_balances
+            WHERE customer_id = ? AND (source LIKE '%trial%' OR source LIKE '%opening%' OR source LIKE '%import%')
+            ORDER BY id DESC LIMIT 1
+            """,
+            (party_id,),
+        )
+        ob_row = cur.fetchone()
+        if not ob_row:
+            cur.execute("SELECT amount_paise, direction FROM opening_balances WHERE customer_id = ? ORDER BY id DESC LIMIT 1", (party_id,))
+            ob_row = cur.fetchone()
+        if ob_row:
+            actual_ob_paise = ob_row[0] if (ob_row[1] or "debit").lower() in ("debit", "owes") else -ob_row[0]
+        else:
+            actual_ob_paise = ob_paise
 
     return {
         "status": "success",
@@ -1247,8 +1294,9 @@ def apply_single_party_ledger(party_id: str, filepath_or_bytes: str | bytes, fil
         "skippedCount": skipped,
         "newBalancePaise": new_bal,
         "newBalanceFormatted": f"{new_bal / 100.0:,.2f}",
-        "openingBalancePaise": ob_paise,
-        "tallyStatus": "verified"
+        "openingBalancePaise": actual_ob_paise,
+        "tallyStatus": t_status,
+        "tallyDiffPaise": t_diff,
     }
 
 

@@ -288,6 +288,12 @@ class _PaymentDashboardScreenState extends State<PaymentDashboardScreen> {
         : (_salespersonId == null
             ? (repo.serverOverdue ?? rawOverdue)
             : rawOverdue);
+    final isMonthlyLoading = monthlyData == null &&
+        repo.isMonthlyPaymentLoading(
+          _month.year,
+          _month.month,
+          salespersonId: _salespersonId,
+        );
     final monthCollected = monthlyData != null && monthlyData['monthCollected'] is num
         ? (monthlyData['monthCollected'] as num).toDouble()
         : metrics.paymentReceived;
@@ -430,7 +436,7 @@ class _PaymentDashboardScreenState extends State<PaymentDashboardScreen> {
               Expanded(
                 child: MetricCard(
                   title: 'Collected • ${monthLabel(_month)}',
-                  value: rupeesShort(monthCollected),
+                  value: isMonthlyLoading ? '...' : rupeesShort(monthCollected),
                   caption: 'Payments booked this month in scope',
                   icon: Icons.payments_rounded,
                   gradient: AppGradients.success,

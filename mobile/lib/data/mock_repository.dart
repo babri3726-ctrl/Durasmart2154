@@ -50,26 +50,57 @@ class MockRepository extends ChangeNotifier {
   double? serverCollections;
   double? serverMonthCollections;
   final Map<String, Map<String, dynamic>> _monthlyPaymentCache = {};
+  final Set<String> _loadingMonthlyKeys = {};
+
+  bool isMonthlyPaymentLoading(int year, int month, {String? salespersonId}) =>
+      _loadingMonthlyKeys.contains('$year-$month-$salespersonId');
 
   Future<Map<String, dynamic>?> fetchMonthlyPaymentSummary(
     int year,
     int month, {
     String? salespersonId,
+    bool prefetchAdjacent = true,
   }) async {
     final spName = salespersonId != null ? salespersonName(salespersonId) : null;
     final cacheKey = '$year-$month-$salespersonId';
-    final remote = await ApiSyncService.fetchMonthlyPaymentSummary(
-      year,
-      month,
-      salesperson: spName,
-      salespersonId: salespersonId,
-    );
-    if (remote != null) {
-      _monthlyPaymentCache[cacheKey] = remote;
-      notifyListeners();
-      return remote;
+    if (_loadingMonthlyKeys.contains(cacheKey)) {
+      return _monthlyPaymentCache[cacheKey];
     }
-    return _monthlyPaymentCache[cacheKey];
+    _loadingMonthlyKeys.add(cacheKey);
+    if (!_monthlyPaymentCache.containsKey(cacheKey)) {
+      notifyListeners();
+    }
+    try {
+      final remote = await ApiSyncService.fetchMonthlyPaymentSummary(
+        year,
+        month,
+        salesperson: spName,
+        salespersonId: salespersonId,
+      );
+      if (remote != null) {
+        _monthlyPaymentCache[cacheKey] = remote;
+        // Prefetch previous month in background so tapping '<' is instant
+        if (prefetchAdjacent) {
+          final prev = DateTime(year, month - 1);
+          final prevKey = '${prev.year}-${prev.month}-$salespersonId';
+          if (!_monthlyPaymentCache.containsKey(prevKey)) {
+            unawaited(
+              fetchMonthlyPaymentSummary(
+                prev.year,
+                prev.month,
+                salespersonId: salespersonId,
+                prefetchAdjacent: false,
+              ),
+            );
+          }
+        }
+        return remote;
+      }
+      return _monthlyPaymentCache[cacheKey];
+    } finally {
+      _loadingMonthlyKeys.remove(cacheKey);
+      notifyListeners();
+    }
   }
 
   Map<String, dynamic>? getMonthlyPaymentCached(

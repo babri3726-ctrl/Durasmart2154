@@ -344,3 +344,96 @@ def test_individual_ledger_only_imports_missing_entries(tmp_path):
         assert res2.json()["skippedCount"] == 3
     finally:
         db.DB_PATH = orig_db
+
+
+def test_individual_ledger_preserves_legitimate_same_vno_rows_and_survives_restart(tmp_path):
+    """
+    Regression test for N.K.Timber (DEBTOR-TALLY-NKTIMBER-EA87):
+    An individual Tally Customer Ledger may legitimately contain two separate vouchers
+    on the same date with the same Vch No. and amount (e.g., two Credit Notes 'QD/25-26/4398'
+    for Rs 9,461 each). Uploading via /upload-ledger must import the missing occurrence,
+    skip both on re-upload, and preserve both across init_db() restarts.
+    """
+    import shutil
+    from fastapi.testclient import TestClient
+    from server.main import app
+
+    orig_db = db.DB_PATH
+    test_db = str(tmp_path / "test_indiv_same_vno.db")
+    shutil.copy2(orig_db, test_db)
+    db.DB_PATH = test_db
+    try:
+        client = TestClient(app)
+        with db.get_connection() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO parties (id, name, state, balance_paise, tally_closing_paise, tally_status, tally_diff_paise)
+                VALUES ('TEST-INDIV-SAMEVNO', 'TEST RULE SAMEVNO', 'Punjab', 1000000, 53900, 'mismatch', 946100)
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO vouchers
+                (id, voucher_no, voucher_type, voucher_date, party_name, party_id, debit_paise, credit_paise, book_source, created_at)
+                VALUES ('VCH-EX-CN1', 'QD/25-26/4398', 'Credit Note', '2026-04-17', 'TEST RULE SAMEVNO', 'TEST-INDIV-SAMEVNO', 0, 946100, 'Day Book', '2026-04-17T00:00:00')
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO vouchers
+                (id, voucher_no, voucher_type, voucher_date, party_name, party_id, debit_paise, credit_paise, book_source, created_at)
+                VALUES ('VCH-EX-SL1', '129', 'Sales', '2026-04-09', 'TEST RULE SAMEVNO', 'TEST-INDIV-SAMEVNO', 1946100, 0, 'Day Book', '2026-04-09T00:00:00')
+                """
+            )
+            conn.commit()
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Ledger"
+        ws.append(["Dura Ldh -"])
+        ws.append(["TEST RULE SAMEVNO"])
+        ws.append(["Ledger Account"])
+        ws.append(["1-Apr-26 to 1-Dec-26"])
+        ws.append(["Date", "Particulars", "", "Vch Type", "Vch No.", "Debit", "Credit"])
+        ws.append(["09-Apr-26", "To", "Sales Dura", "Sales", "129", 19461, None])
+        ws.append(["17-Apr-26", "By", "Sales Dura", "Credit Note", "QD/25-26/4398", None, 9461])
+        ws.append(["17-Apr-26", "By", "Sales Dura", "Credit Note", "QD/25-26/4398", None, 9461])
+
+        bio = io.BytesIO()
+        wb.save(bio)
+        ledger_bytes = bio.getvalue()
+
+        res1 = client.post(
+            "/api/v1/debtors/TEST-INDIV-SAMEVNO/upload-ledger",
+            files={"file": ("same_vno.xlsx", ledger_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        assert res1.status_code == 200
+        b1 = res1.json()
+        assert b1["insertedCount"] == 1
+        assert b1["skippedCount"] == 2
+        assert b1["newBalancePaise"] == 53900
+        assert b1["tallyStatus"] == "verified"
+        assert b1["tallyDiffPaise"] == 0
+
+        # Re-upload -> 0 inserted, 3 skipped
+        res2 = client.post(
+            "/api/v1/debtors/TEST-INDIV-SAMEVNO/upload-ledger",
+            files={"file": ("same_vno.xlsx", ledger_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        assert res2.status_code == 200
+        assert res2.json()["insertedCount"] == 0
+        assert res2.json()["skippedCount"] == 3
+
+        # Simulate server restart -> both Credit Notes must survive
+        db.init_db()
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*) FROM vouchers WHERE party_id = 'TEST-INDIV-SAMEVNO'")
+            assert cur.fetchone()[0] == 3
+            cur.execute("SELECT balance_paise, tally_status, tally_diff_paise FROM parties WHERE id = 'TEST-INDIV-SAMEVNO'")
+            bal, t_status, t_diff = cur.fetchone()
+            assert bal == 53900
+            assert t_status == "verified"
+            assert t_diff == 0
+    finally:
+        db.DB_PATH = orig_db

@@ -28,6 +28,9 @@ class ApiSyncService {
   ];
 
   static String? _cachedWorkingHost;
+  static final HttpClient _sharedClient = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 8)
+    ..idleTimeout = const Duration(seconds: 30);
 
   /// Sets or clears the user-specified server endpoint
   static void setCustomHost(String? host) {
@@ -116,7 +119,6 @@ class ApiSyncService {
     final host = await resolveWorkingHost();
     if (host == null) return null;
     try {
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
       final params = <String>['year=$year', 'month=$month'];
       if (salesperson != null && salesperson.isNotEmpty) {
         params.add('salesperson=${Uri.encodeComponent(salesperson)}');
@@ -124,7 +126,7 @@ class ApiSyncService {
       if (salespersonId != null && salespersonId.isNotEmpty) {
         params.add('salespersonId=${Uri.encodeComponent(salespersonId)}');
       }
-      final req = await client.getUrl(Uri.parse('$host/api/v1/payments/monthly-summary?${params.join('&')}'));
+      final req = await _sharedClient.getUrl(Uri.parse('$host/api/v1/payments/monthly-summary?${params.join('&')}'));
       if (authToken != null) {
         req.headers.set('Authorization', 'Bearer $authToken');
       }

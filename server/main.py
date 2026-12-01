@@ -1470,14 +1470,6 @@ def get_payments_monthly_summary(
     salesperson: str | None = None,
     salespersonId: str | None = None,
 ):
-    try:
-        persisted = db.load_all_persisted_state()
-        if persisted.get("debtors"):
-            STATE["debtors"] = persisted["debtors"]
-            STATE["customers"] = persisted["debtors"]
-    except Exception:
-        pass
-
     last_day = calendar.monthrange(year, month)[1]
     from_date = f"{year:04d}-{month:02d}-01"
     to_date = f"{year:04d}-{month:02d}-{last_day:02d}"
@@ -1498,87 +1490,66 @@ def get_payments_monthly_summary(
                 p_args.append(target_sp_id)
             p_where = " OR ".join(p_conds)
 
-            parties_conds = []
-            parties_args = []
-            if target_sp:
-                parties_conds.append("LOWER(salesperson) = LOWER(?)")
-                parties_args.append(target_sp)
-            if target_sp_id:
-                parties_conds.append("salesperson_id = ?")
-                parties_args.append(target_sp_id)
-            parties_where = " OR ".join(parties_conds)
-
             cur.execute(
                 f"""
-                SELECT COALESCE(SUM(v.credit_paise), 0)
-                FROM vouchers v
-                JOIN parties p ON (v.party_id = p.id OR LOWER(TRIM(v.party_name)) = LOWER(TRIM(p.name)))
-                WHERE LOWER(v.voucher_type) = 'receipt'
-                  AND v.voucher_date >= ?
-                  AND v.voucher_date <= ?
-                  AND ({p_where})
-                """,
-                [from_date, to_date] + p_args
-            )
-            month_col = cur.fetchone()[0] or 0
-
-            cur.execute(
-                f"""
-                SELECT COALESCE(SUM(v.credit_paise), 0)
+                SELECT
+                    COALESCE(SUM(CASE WHEN v.voucher_date >= ? AND v.voucher_date <= ? THEN v.credit_paise ELSE 0 END), 0),
+                    COALESCE(SUM(v.credit_paise), 0)
                 FROM vouchers v
                 JOIN parties p ON (v.party_id = p.id OR LOWER(TRIM(v.party_name)) = LOWER(TRIM(p.name)))
                 WHERE LOWER(v.voucher_type) = 'receipt'
                   AND ({p_where})
                 """,
-                p_args
+                [from_date, to_date] + p_args,
             )
-            all_time_col = cur.fetchone()[0] or 0
-
+            row_col = cur.fetchone()
+            month_col = (row_col[0] or 0) if row_col else 0
+            all_time_col = (row_col[1] or 0) if row_col else 0
         else:
             cur.execute(
                 """
-                SELECT COALESCE(SUM(credit_paise), 0)
+                SELECT
+                    COALESCE(SUM(CASE WHEN voucher_date >= ? AND voucher_date <= ? THEN credit_paise ELSE 0 END), 0),
+                    COALESCE(SUM(credit_paise), 0)
                 FROM vouchers
-                WHERE LOWER(voucher_type) = 'receipt'
-                  AND voucher_date >= ?
-                  AND voucher_date <= ?
+                WHERE voucher_type IN ('Receipt', 'receipt', 'RECEIPT')
+                   OR LOWER(voucher_type) = 'receipt'
                 """,
-                (from_date, to_date)
+                (from_date, to_date),
             )
-            month_col = cur.fetchone()[0] or 0
+            row_col = cur.fetchone()
+            month_col = (row_col[0] or 0) if row_col else 0
+            all_time_col = (row_col[1] or 0) if row_col else 0
 
-            cur.execute(
-                """
-                SELECT COALESCE(SUM(credit_paise), 0)
-                FROM vouchers
-                WHERE LOWER(voucher_type) = 'receipt'
-                """
-            )
-            all_time_col = cur.fetchone()[0] or 0
+        # Lightweight query for canonical Trade Sundry Debtors instead of loading all 8 DB tables
+        cur.execute(
+            """
+            SELECT name, party_type, balance_paise, salesperson, salesperson_id
+            FROM parties
+            WHERE COALESCE(party_type, 'customer') = 'customer'
+            """
+        )
+        party_rows = cur.fetchall()
 
-    # Strictly compute outstanding/overdue from canonical Trade Sundry Debtors
-    # (never mix Cash, Bank, Discount, Creditors, or Expense ledgers into Receivables)
     from .ledger_classifier import is_sundry_debtor
-    genuine_debtors = [
-        d for d in STATE.get("debtors", [])
-        if is_sundry_debtor(d.get("name", ""), d.get("party_type", "customer"))
-    ]
-    if target_sp or target_sp_id:
-        genuine_debtors = [
-            d for d in genuine_debtors
-            if (target_sp and (d.get("salesperson") or "").strip().lower() == target_sp.lower())
-            or (target_sp_id and (d.get("salespersonId") or "").strip().lower() == target_sp_id.lower())
-        ]
-
-    out_paise = sum(
-        max(0, int(d.get("outstandingPaise", 0) or round(float(d.get("balance", 0.0) or 0.0) * 100)))
-        for d in genuine_debtors
-    )
-    dealers_with_bal = sum(
-        1 for d in genuine_debtors
-        if (int(d.get("outstandingPaise", 0) or round(float(d.get("balance", 0.0) or 0.0) * 100))) > 0
-    )
-    total_dealers = len(genuine_debtors)
+    out_paise = 0
+    dealers_with_bal = 0
+    total_dealers = 0
+    target_sp_l = target_sp.lower()
+    target_sp_id_l = target_sp_id.lower()
+    for p_name, p_type, bal_paise, p_sp, p_sp_id in party_rows:
+        if not is_sundry_debtor(p_name or "", p_type or "customer"):
+            continue
+        if target_sp or target_sp_id:
+            sp_match = bool(target_sp and (p_sp or "").strip().lower() == target_sp_l)
+            sp_id_match = bool(target_sp_id and (p_sp_id or "").strip().lower() == target_sp_id_l)
+            if not (sp_match or sp_id_match):
+                continue
+        total_dealers += 1
+        bal = int(bal_paise or 0)
+        if bal > 0:
+            out_paise += bal
+            dealers_with_bal += 1
 
     return {
         "year": year,
