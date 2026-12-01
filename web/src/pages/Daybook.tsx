@@ -140,7 +140,7 @@ export default function Daybook() {
   const [multiPreview, setMultiPreview] = useState<MultiExcelPreviewResponse | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [applying, setApplying] = useState(false);
-  const [cleanExistingBeforeApply, setCleanExistingBeforeApply] = useState(true);
+  const [cleanExistingBeforeApply, setCleanExistingBeforeApply] = useState(false);
   const [resettingBalances, setResettingBalances] = useState(false);
 
   const fileInputId = useId();

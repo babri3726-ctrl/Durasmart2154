@@ -3314,8 +3314,9 @@ async def apply_multi_excel_bundle(
     by_type = {sf["type"]: sf for sf in saved_files}
     results = {}
 
-    # 0. Clean existing balances if requested
-    if clean_existing:
+    # 0. Clean existing balances if requested (only purge vouchers when transaction workbooks are also uploaded)
+    has_tx_books = any(k in by_type for k in ("daybook", "hdfc", "yesbank", "cash", "khancash", "cashgbd", "journal", "roundoff", "discount")) or any(sf["type"] == "customer_ledger" for sf in saved_files)
+    if clean_existing and has_tx_books:
         clean_res = db.clean_accounting_balances()
         results["cleanedBeforeImport"] = clean_res
     

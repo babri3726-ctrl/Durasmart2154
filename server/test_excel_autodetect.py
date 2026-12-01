@@ -92,6 +92,24 @@ def test_multi_excel_op_and_daybook_matches_tally(tmp_path):
         assert satnam is not None
         assert satnam["openingPaise"] == 1675671400
         assert satnam["outstandingPaise"] == 2065138800
+
+        # Re-uploading op.xlsx alone must NOT wipe or alter Debit/Credit vouchers
+        with open(op_path, "rb") as f1:
+            res_op_only = client.post(
+                "/api/v1/imports/multi-excel/apply?clean_existing=true",
+                files=[("files", ("op.xlsx", f1.read(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))],
+            )
+        assert res_op_only.status_code == 200
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT COUNT(*), COALESCE(SUM(debit_paise),0), COALESCE(SUM(credit_paise),0) FROM vouchers WHERE party_id = ?",
+                (satnam["id"],),
+            )
+            cnt, dr_sum, cr_sum = cur.fetchone()
+            assert cnt == 90
+            assert dr_sum == 9177906800
+            assert cr_sum == 8788439400
     finally:
         db.DB_PATH = orig_db
 
