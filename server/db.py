@@ -1975,10 +1975,6 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
             if cur.rowcount > 0:
                 inserted += 1
                 existing_v_ids.add(v_id)
-                existing_signatures.add(sig)
-                existing_all_no_vno.add(no_vno_sig)
-                if not clean_vno_sig:
-                    existing_blank_no_vno.add(no_vno_sig)
                 affected_party_ids.add(party_id)
             else:
                 skipped += 1
@@ -2440,9 +2436,16 @@ def import_opening_balances(filepath: str, as_of: str = "") -> dict[str, Any]:
                 (party_id, record_date, ob_paise, direction, f"Import: {os.path.basename(filepath)}", now)
             )
 
-            # Update tally_opening_paise in parties table
+            # Update tally_opening_paise (and tally_closing_paise if present in Trial Balance)
             op_signed = ob_paise if direction.lower() in ("dr", "debit", "owes") else -ob_paise
-            cur.execute("UPDATE parties SET tally_opening_paise = ? WHERE id = ?", (op_signed, party_id))
+            cl_paise = e.get("closingPaise")
+            if cl_paise is not None:
+                cur.execute(
+                    "UPDATE parties SET tally_opening_paise = ?, tally_closing_paise = ? WHERE id = ?",
+                    (op_signed, cl_paise, party_id),
+                )
+            else:
+                cur.execute("UPDATE parties SET tally_opening_paise = ? WHERE id = ?", (op_signed, party_id))
 
             recompute_party_balance(party_id, conn)
             

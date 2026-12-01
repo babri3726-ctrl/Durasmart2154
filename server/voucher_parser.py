@@ -377,6 +377,8 @@ def parse_accounting_workbook(
             else:
                 # Receipt, Payment, Journal, Credit Note, Debit Note
                 vtype_norm = vch_type
+                tx_sigs = set()
+                tx_local_counts: dict[Any, int] = {}
                 for r_idx, row_item in tx:
                     pname = clean_party_name(row_item[c_part] if c_part < len(row_item) else None)
                     if is_internal_or_liquid(pname):
@@ -391,13 +393,19 @@ def parse_accounting_workbook(
                     cr_p = round(cr * 100) if cr > 0 else 0
                     clean_pname = pname.strip().lower()
 
+                    entry_sig = (vch_date, vt_lower, clean_vno_str, clean_pname, dr_p, cr_p)
                     if clean_vno_str and not clean_vno_str.startswith("db-"):
-                        entry_sig = (vch_date, vt_lower, clean_vno_str, clean_pname, dr_p, cr_p)
                         if entry_sig in seen_daybook_entries:
                             continue
-                        seen_daybook_entries.add(entry_sig)
+                        tx_sigs.add(entry_sig)
 
-                    v_id = make_vch_id(r_idx, vch_date, vtype_norm, vch_no or f"DB-{r0}", pname, dr_p, cr_p)
+                    local_idx = tx_local_counts[entry_sig] = tx_local_counts.get(entry_sig, 0) + 1
+                    if local_idx == 1:
+                        v_id = make_vch_id(r_idx, vch_date, vtype_norm, vch_no or f"DB-{r0}", pname, dr_p, cr_p)
+                    else:
+                        h_src = f"{vch_date}:{vtype_norm.lower()}:{clean_vno_str}:{clean_pname}:{dr_p}:{cr_p}:sub{local_idx}"
+                        v_id = f"VCH-{hashlib.md5(h_src.encode('utf-8')).hexdigest()[:16]}"
+
                     vouchers.append({
                         "id": v_id,
                         "voucherNo": vch_no or f"DB-{r0}",
@@ -414,6 +422,7 @@ def parse_accounting_workbook(
                         "prefix": "",
                         "bookSource": "Day Book"
                     })
+                seen_daybook_entries.update(tx_sigs)
         total_debit_paise = sum(v["debitPaise"] for v in vouchers)
         total_credit_paise = sum(v["creditPaise"] for v in vouchers)
 
@@ -702,21 +711,29 @@ def parse_opening_balance_workbook(filepath: str) -> dict[str, Any]:
     else:
         wb = openpyxl.load_workbook(filepath, data_only=True)
     ws = wb.active
-    part_col, debit_col, credit_col, data_start_row = None, None, None, None
+    part_col, debit_col, credit_col, cl_debit_col, cl_credit_col, data_start_row = None, None, None, None, None, None
     period_text = ""
 
     for r in range(1, 15):
+        debit_cols = []
+        credit_cols = []
         for c in range(1, ws.max_column + 1):
             val = str(ws.cell(r, c).value or "").strip().upper()
             if "PARTICULARS" in val and part_col is None:
                 part_col = c
-            if val == "DEBIT" and debit_col is None:
-                debit_col = c
-            if val == "CREDIT" and credit_col is None:
-                credit_col = c
-        if part_col and debit_col and credit_col:
-            data_start_row = r + 1
-            break
+            if val == "DEBIT":
+                debit_cols.append(c)
+            if val == "CREDIT":
+                credit_cols.append(c)
+        if debit_cols and credit_cols:
+            debit_col = debit_cols[0]
+            credit_col = credit_cols[0]
+            if len(debit_cols) >= 2 and len(credit_cols) >= 2:
+                cl_debit_col = debit_cols[1]
+                cl_credit_col = credit_cols[1]
+            if part_col:
+                data_start_row = r + 1
+                break
         for c in range(1, ws.max_column + 1):
             c_val = str(ws.cell(r, c).value or "").strip()
             if "TO" in c_val.upper() and ("-" in c_val or "/" in c_val) and not period_text:
@@ -735,11 +752,15 @@ def parse_opening_balance_workbook(filepath: str) -> dict[str, Any]:
             continue
         debit_amt, _ = parse_cell_amount(ws.cell(r, debit_col).value)
         credit_amt, _ = parse_cell_amount(ws.cell(r, credit_col).value)
-        if debit_amt == 0.0 and credit_amt == 0.0:
+        cl_debit_amt, _ = parse_cell_amount(ws.cell(r, cl_debit_col).value) if cl_debit_col else (0.0, "")
+        cl_credit_amt, _ = parse_cell_amount(ws.cell(r, cl_credit_col).value) if cl_credit_col else (0.0, "")
+        has_closing = cl_debit_col is not None and cl_credit_col is not None
+        if debit_amt == 0.0 and credit_amt == 0.0 and cl_debit_amt == 0.0 and cl_credit_amt == 0.0:
             continue
-        direction = "debit" if debit_amt > 0 else "credit"
+        direction = "debit" if debit_amt >= credit_amt else "credit"
         amount = debit_amt if debit_amt > 0 else credit_amt
         amount_paise = round(amount * 100)
+        closing_paise = round((cl_debit_amt - cl_credit_amt) * 100) if has_closing else None
         entries.append({
             "name": name_str,
             "debit": debit_amt,
@@ -747,6 +768,7 @@ def parse_opening_balance_workbook(filepath: str) -> dict[str, Any]:
             "amount": amount,
             "amountPaise": amount_paise,
             "direction": direction,
+            "closingPaise": closing_paise,
         })
 
     return {
