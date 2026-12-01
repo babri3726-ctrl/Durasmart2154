@@ -1943,10 +1943,10 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
             # Rule 2: If an entry already exists in the panel database (same party, voucher_no, voucher_type, date, amounts), DO NOT write again
             sig = (party_id, clean_vno_sig, vch_type.lower(), vch_date, dr_paise, cr_paise)
             no_vno_sig = (party_id, vch_type.lower(), vch_date, dr_paise, cr_paise)
-            if (
-                sig in existing_signatures
-                or (not clean_vno_sig and no_vno_sig in existing_all_no_vno)
-                or (no_vno_sig in existing_blank_no_vno)
+            is_cust_ledger = cur_book.startswith("Customer Ledger")
+            if sig in existing_signatures or (
+                is_cust_ledger
+                and ((not clean_vno_sig and no_vno_sig in existing_all_no_vno) or (no_vno_sig in existing_blank_no_vno))
             ):
                 skipped += 1
                 continue
