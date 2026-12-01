@@ -659,17 +659,37 @@ def parse_accounting_workbook(
 def is_opening_balance_workbook(filepath: str) -> bool:
     """Checks if a workbook is a Trial Balance / Opening Balance register."""
     try:
-        wb = openpyxl.load_workbook(filepath, data_only=True, read_only=True)
+        import io
+        if isinstance(filepath, bytes):
+            wb = openpyxl.load_workbook(io.BytesIO(filepath), data_only=True, read_only=True)
+        else:
+            wb = openpyxl.load_workbook(filepath, data_only=True, read_only=True)
         ws = wb.active
         found_part = False
-        found_balance = False
-        for row in ws.iter_rows(max_row=12, values_only=True):
+        found_trial = False
+        found_opening = False
+        found_closing = False
+        found_debtors = False
+        found_vch = False
+        for row in ws.iter_rows(max_row=15, values_only=True):
             vals = [str(c).strip().upper() if c is not None else "" for c in row]
+            row_str = " ".join(vals)
             if "PARTICULARS" in vals:
                 found_part = True
-            if "DEBIT" in vals or "CREDIT" in vals or "CLOSING BALANCE" in vals or "TRIAL BALANCE" in vals:
-                found_balance = True
-        return found_part and found_balance
+            if "TRIAL BALANCE" in row_str:
+                found_trial = True
+            if "OPENING BALANCE" in row_str:
+                found_opening = True
+            if "CLOSING BALANCE" in row_str:
+                found_closing = True
+            if "SUNDRY DEBTORS" in row_str:
+                found_debtors = True
+            if "VCH TYPE" in vals or "VOUCHER TYPE" in vals or "VCH NO." in vals or "VCH NO" in vals:
+                found_vch = True
+        wb.close()
+        if found_vch or found_debtors:
+            return False
+        return found_part and (found_trial or (found_opening and found_closing))
     except Exception:
         return False
 
@@ -1231,10 +1251,14 @@ def is_debtor_balance_workbook(filepath_or_bytes: str | bytes, filename: str | N
         fn_lower = os.path.basename(filename).lower()
         if any(k in fn_lower for k in ("debtor balance", "debtor_balance", "debtorbalance", "sundry debtors", "sundry_debtors")):
             return True
+        if any(k in fn_lower for k in ("trial balance", "trial_balance", "trialbalance", "opening")):
+            return False
     if isinstance(filepath_or_bytes, str):
         fn_lower = os.path.basename(filepath_or_bytes).lower()
         if any(k in fn_lower for k in ("debtor balance", "debtor_balance", "debtorbalance", "sundry debtors", "sundry_debtors")):
             return True
+        if any(k in fn_lower for k in ("trial balance", "trial_balance", "trialbalance", "opening")):
+            return False
 
     try:
         import io
@@ -1244,6 +1268,7 @@ def is_debtor_balance_workbook(filepath_or_bytes: str | bytes, filename: str | N
             wb = openpyxl.load_workbook(filepath_or_bytes, data_only=True, read_only=True)
         ws = wb.active
         found_debtors = False
+        found_trial_balance = False
         found_closing = False
         found_particulars = False
 
@@ -1251,12 +1276,16 @@ def is_debtor_balance_workbook(filepath_or_bytes: str | bytes, filename: str | N
             row_str = " ".join(str(c or "").strip().lower() for c in row)
             if "sundry debtors" in row_str:
                 found_debtors = True
+            if "trial balance" in row_str:
+                found_trial_balance = True
             if "closing balance" in row_str or "closing" in row_str:
                 found_closing = True
             if "particulars" in row_str or "particular" in row_str:
                 found_particulars = True
         wb.close()
-        return (found_debtors and found_closing) or (found_debtors and found_particulars) or (found_particulars and found_closing)
+        if found_trial_balance and not found_debtors:
+            return False
+        return (found_debtors and found_closing) or (found_debtors and found_particulars)
     except Exception:
         return False
 
@@ -1406,10 +1435,15 @@ def parse_debtor_balance_workbook(
 def auto_detect_workbook_type(filepath: str) -> str:
     """
     Auto-detects Excel type strictly from cell headers and sheet metadata:
-    - 'daybook': Day Book transaction file
+    - 'daybook': Day Book / Sales Register transaction file
     - 'journal': Master Double-Entry Journal Register
     - 'roundoff': Round Off ledger file
     - 'discount': Discount ledger file
+    - 'hdfc': HDFC Bank Book
+    - 'yesbank': Yes Bank Book
+    - 'cash': Cash Book
+    - 'khancash': Khan Cash Book
+    - 'cashgbd': Cash GBD Book
     - 'debtor_balance': Sundry Debtors master balances
     - 'trialbalance': Trial Balance master balances
     - 'customer_ledger': Individual party ledger
@@ -1420,40 +1454,73 @@ def auto_detect_workbook_type(filepath: str) -> str:
         sheet_names_lower = [s.strip().lower() for s in wb.sheetnames]
         ws = wb.active
 
+        title_text_parts = []
         rows_text = []
         header_row_values = []
+        found_header = False
 
-        # Read first 15 rows to find headers and title blocks
+        # Read first 15 rows to separate title block from header row and data rows
         for r in range(1, 16):
-            row_vals = [str(ws.cell(r, c).value or "").strip() for c in range(1, 20)]
+            raw_vals = [ws.cell(r, c).value for c in range(1, 20)]
+            row_vals = [str(v or "").strip() for v in raw_vals]
             row_str = " ".join(row_vals).lower()
             rows_text.append(row_str)
 
-            # Identify header row containing primary accounting columns
-            if any(h in row_str for h in ["particulars", "vch type", "vch no", "opening balance", "closing balance"]):
-                header_row_values = [v.lower() for v in row_vals if v]
+            is_header_candidate = not isinstance(raw_vals[0], datetime) and any(
+                h in row_str for h in ["particulars", "vch type", "voucher type", "opening balance", "closing balance"]
+            )
+            if is_header_candidate:
+                found_header = True
+                header_row_values.extend([v.lower() for v in row_vals if v])
+            elif not found_header:
+                title_text_parts.append(row_str)
 
         wb.close()
+        title_sample = " ".join(title_text_parts)
         combined_header = " ".join(header_row_values)
         full_sample = " ".join(rows_text)
+        fn = os.path.basename(filepath).lower()
 
         # 1. Master Balance Files: Sundry Debtors vs Trial Balance
-        if "opening balance" in combined_header and "closing balance" in combined_header:
-            if "trial balance" in full_sample or any("trial" in s for s in sheet_names_lower):
-                return "trialbalance"
+        if "trial balance" in title_sample or "trial balance" in full_sample or any("trial" in s for s in sheet_names_lower):
+            return "trialbalance"
+        if "opening balance" in combined_header and "closing balance" in combined_header and "sundry debtors" not in full_sample:
+            return "trialbalance"
+        if is_debtor_balance_workbook(filepath) or "sundry debtors" in title_sample:
             return "debtor_balance"
 
-        if is_debtor_balance_workbook(filepath) or "sundry debtors" in full_sample:
-            return "debtor_balance"
+        # 2. Check Title Block & Sheet Names FIRST (never match transaction data rows!)
+        if "day book" in title_sample or "daybook" in title_sample:
+            return "daybook"
+        if "journal register" in title_sample:
+            return "journal"
+        if any("round off" in s or "roundoff" in s for s in sheet_names_lower) or "round off" in title_sample or "rounoff" in title_sample:
+            return "roundoff"
+        if any("discount" in s for s in sheet_names_lower) or "discount" in title_sample:
+            return "discount"
+        if "ledger account" in title_sample or "ledger:" in title_sample:
+            return "customer_ledger"
 
-        # 2. Transaction Files: Daybook, Journal, Round Off, Discount
+        # 3. Liquid Books (Bank & Cash Books) - match Title Block or Filename
+        if any(k in title_sample for k in ("hdfc dura", "hdfc bank", "hdfc p.o")) or "hdfc" in fn:
+            return "hdfc"
+        if "yes bank" in title_sample or os.path.splitext(fn)[0].strip() == "yes":
+            return "yesbank"
+        if "khan cash" in title_sample or "khan" in fn:
+            return "khancash"
+        if "cash gbd" in title_sample or "gbd" in fn:
+            return "cashgbd"
+        if "cash  book" in title_sample or "cash book" in title_sample or os.path.splitext(fn)[0].strip() == "cash":
+            return "cash"
+
+        # 4. Transaction Files fallback by header/filename
         if any(h in combined_header for h in ["vch type", "voucher type"]) and any(h in combined_header for h in ["debit", "credit"]):
-            if any("round off" in s or "roundoff" in s for s in sheet_names_lower) or "round off" in full_sample:
-                return "roundoff"
-            if any("discount" in s for s in sheet_names_lower) or "discount ledger" in full_sample:
-                return "discount"
-            if "journal register" in full_sample or (combined_header.count("journal") > 0 and "sales" not in full_sample):
+            if "journal" in fn:
                 return "journal"
+            if "round" in fn or "rounoff" in fn:
+                return "roundoff"
+            if "discount" in fn:
+                return "discount"
             return "daybook"
 
         if "day book" in full_sample:
@@ -1464,12 +1531,11 @@ def auto_detect_workbook_type(filepath: str) -> str:
             return "customer_ledger"
 
         # Filename fallback if headers were ambiguous
-        fn = os.path.basename(filepath).lower()
         if any(k in fn for k in ("debtor balance", "debtor_balance", "sundry debtors")):
             return "debtor_balance"
         if any(k in fn for k in ("trial", "opening", "tb.", "trialbalance", "op.")):
             return "trialbalance"
-        if "round" in fn:
+        if "round" in fn or "rounoff" in fn:
             return "roundoff"
         if "discount" in fn:
             return "discount"

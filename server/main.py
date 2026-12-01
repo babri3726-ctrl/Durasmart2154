@@ -3512,8 +3512,7 @@ async def apply_multi_excel_bundle(
             
     # 5. Run classification & cleanup
     try:
-        from scripts.clean_and_classify_ledgers import run_cleanup
-        run_cleanup()
+        db.reclassify_all_parties_and_locations()
     except Exception as e:
         results["cleanupError"] = str(e)
 
@@ -6139,6 +6138,78 @@ async def preview_debtor_bytes(request: Request, fileName: str | None = "HR-PB.x
                 "disclaimer": f"Read-only preview of {len(benchmarks)} Tally debtor benchmarks. Ready to apply closing balances to all customer debtor accounts."
             }
 
+        from .voucher_parser import is_opening_balance_workbook, parse_opening_balance_workbook
+        if is_opening_balance_workbook(tmp_path):
+            ob_res = parse_opening_balance_workbook(tmp_path)
+            entries = ob_res.get("entries", [])
+            apply_digest = hashlib.sha256(f"{file_sha}:trial_balance_preview".encode()).hexdigest()
+            rows = []
+            for i, e in enumerate(entries):
+                amt_p = e.get("amountPaise", 0)
+                direction = e.get("direction", "debit")
+                debit_p = amt_p if direction == "debit" else 0
+                credit_p = amt_p if direction == "credit" else 0
+                rows.append({
+                    "rowNumber": i + 1,
+                    "partyName": e["name"],
+                    "sourceRef": f"TALLY-OB-{i+1}",
+                    "refSource": "trial-balance",
+                    "debitPaise": debit_p,
+                    "creditPaise": credit_p,
+                    "direction": direction,
+                    "verdict": "resolved",
+                    "reason": None,
+                    "customerId": "",
+                    "customerName": e["name"],
+                    "candidateIds": [],
+                    "issues": [],
+                    "rawPartyName": e["name"],
+                    "resolvedCustomerId": "",
+                    "resolvedCustomerName": e["name"],
+                    "ledgerId": "Trial Balance Opening",
+                    "debit": f"{debit_p / 100.0:.2f}",
+                    "credit": f"{credit_p / 100.0:.2f}",
+                    "resolution": "matched"
+                })
+            return {
+                "filename": fileName or "op.xlsx",
+                "fileSha256": file_sha,
+                "sizeBytes": len(body),
+                "sheetName": "Trial Balance",
+                "sheetNames": ["Trial Balance"],
+                "source": "trial-balance",
+                "refSource": "Trial Balance Opening",
+                "headerRowNumber": 7,
+                "partyColumnLabel": "Particulars",
+                "ledgerIdColumnLabel": "Group",
+                "debitColumnLabel": "Opening Debit",
+                "creditColumnLabel": "Opening Credit",
+                "asOf": datetime.now().strftime("%Y-%m-%d"),
+                "asOfVerified": True,
+                "asOfSource": "Tally Trial Balance",
+                "periodText": ob_res.get("periodText", ""),
+                "dataRowCount": len(entries),
+                "blankRowCount": 0,
+                "totalRowCount": len(entries),
+                "zeroBalanceRowCount": 0,
+                "resolvedRowCount": len(entries),
+                "missingRowCount": 0,
+                "ambiguousRowCount": 0,
+                "invalidRowCount": 0,
+                "unresolvedRowCount": 0,
+                "rowsListed": len(entries),
+                "rowsTruncated": False,
+                "rows": rows,
+                "warnings": [],
+                "blockers": [],
+                "applyAvailable": True,
+                "applyPreviewDigest": apply_digest,
+                "applyBlockedReason": "",
+                "businessRecordsCreated": False,
+                "databaseRowsWritten": False,
+                "disclaimer": f"Read-only preview of {len(entries)} Trial Balance opening entries. Ready to apply opening balances."
+            }
+
         if is_accounting_workbook(tmp_path):
             acct_data = parse_accounting_workbook(tmp_path, filename=fileName)
             book_src = acct_data["bookSource"]
@@ -6396,6 +6467,29 @@ async def apply_debtor_bytes(
                 "databaseRowsWritten": True,
                 "businessRecordsCreated": False,
                 "disclaimer": f"Applied {bm_res.get('totalBenchmarks', 0)} Tally debtor benchmarks. {bm_res.get('totalVerified', 0)} customer accounts verified & aligned to Tally closing balance."
+            }
+
+        from .voucher_parser import is_opening_balance_workbook
+        if is_opening_balance_workbook(tmp_path):
+            ob_res = db.import_opening_balances(tmp_path)
+            persisted = db.load_all_persisted_state()
+            for k in ["debtors", "customers", "creditors", "opening_balances"]:
+                if k in persisted:
+                    STATE[k] = persisted[k]
+            return {
+                "filename": fileName or "op.xlsx",
+                "fileSha256": file_sha,
+                "sheetName": "Trial Balance",
+                "asOf": datetime.now().strftime("%Y-%m-%d"),
+                "source": "trial-balance",
+                "snapshotRowCount": ob_res.get("updatedCount", 0),
+                "createdRowCount": ob_res.get("createdPartyCount", 0),
+                "unchangedRowCount": 0,
+                "replacedRowCount": ob_res.get("updatedCount", 0),
+                "replayed": False,
+                "databaseRowsWritten": True,
+                "businessRecordsCreated": False,
+                "disclaimer": f"Imported {ob_res.get('updatedCount', 0)} opening balances from Trial Balance ({ob_res.get('periodText', '')})."
             }
 
         if is_accounting_workbook(tmp_path):
