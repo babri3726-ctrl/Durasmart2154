@@ -1715,8 +1715,7 @@ function DebtorListCard() {
     setIsResetting(true);
     try {
       await resetAccountingBalances();
-      invalidate(syncKeys.debtors);
-      invalidate(syncKeys.dashboard);
+      invalidate(syncKeys.debtors, syncKeys.customers, syncKeys.vouchers, syncKeys.dashboard);
       retry();
       alert("All existing balances successfully zeroed out! Ready for fresh Excel upload.");
     } catch (e: any) {

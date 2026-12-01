@@ -2981,18 +2981,8 @@ def reset_accounting_balances_endpoint():
     res = db.clean_accounting_balances()
     db.reclassify_all_parties_and_locations()
 
-    # Zero all in-memory debtor balances
-    for d in STATE.get("debtors", []):
-        d["balance"] = 0.0
-        d["balance_formatted"] = "0.00"
-        d["outstandingPaise"] = 0
-        d["openingPaise"] = 0
-        d["openingBalance"] = 0.0
-        d["overduePaise"] = 0
-        d["isOverdue"] = False
-
     persisted = db.load_all_persisted_state()
-    for k in ["debtors", "customers", "opening_balances"]:
+    for k in ["debtors", "customers", "creditors", "opening_balances"]:
         if k in persisted:
             STATE[k] = persisted[k]
 
@@ -3389,7 +3379,7 @@ async def apply_multi_excel_bundle(
         db_file = by_type["daybook"]
         try:
             f_sha = hashlib.sha256(db_file["content"]).hexdigest()
-            parsed_db = parse_accounting_workbook(db_file["path"], file_sha256=f_sha, disable_payment_receipt=False)
+            parsed_db = parse_accounting_workbook(db_file["path"], file_sha256=f_sha)
             all_db_vchs = parsed_db.get("vouchers", [])
             
             clean_vouchers = []
@@ -3433,8 +3423,6 @@ async def apply_multi_excel_bundle(
                 "skippedCount": db_res.get("skippedCount", 0),
                 "newPartiesCount": db_res.get("newPartiesCount", 0)
             }
-        except Exception as e:
-            results["daybook"] = {"error": str(e)}
         except Exception as e:
             results["daybook"] = {"error": str(e)}
 

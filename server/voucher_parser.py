@@ -81,7 +81,6 @@ def parse_accounting_workbook(
     filepath: str,
     file_sha256: str | None = None,
     filename: str | None = None,
-    disable_payment_receipt: bool = False
 ) -> dict[str, Any]:
     """
     Parses Sales Register or Bank Book spreadsheets into a standardized transaction ledger.
@@ -223,10 +222,20 @@ def parse_accounting_workbook(
             tx_blocks.append(current_tx)
 
         INTERNAL_ACCOUNTS = {
-            "sales dura", "sales", "bill gst", "gst", "cgst", "sgst", "igst",
-            "purchage", "purchase", "round off", "roundoff", "discount", "cd discount",
-            "total", "grand total", "(cancelled)", "opening balance"
+            "sales dura", "sales", "sales less", "bill gst", "gst", "cgst", "sgst", "igst",
+            "purchage", "purchase", "round off", "roundoff", "rounoff", "discount", "cd discount",
+            "total", "grand total", "(cancelled)", "opening balance", "(as per details)",
+            "khan cash", "khancash", "cash", "cash gbd", "cashgbd", "cash book",
+            "hdfc bank", "hdfc dura", "hdfc p.o.finance", "hdfc loan account",
+            "yes bank", "yes bank deemand loan", "yes", "axis bank chenal finace"
         }
+        from .ledger_classifier import classify_party_name
+
+        def is_internal_or_liquid(name: str) -> bool:
+            low = (name or "").strip().lower()
+            if not low or low in INTERNAL_ACCOUNTS or "(as per details)" in low:
+                return True
+            return classify_party_name(name) not in ("customer", "supplier")
 
         seen_daybook_entries = set()
         vouchers = []
@@ -237,8 +246,8 @@ def parse_accounting_workbook(
             vch_type = str(vch_type_val or "").strip()
             vt_lower = vch_type.lower()
 
-            # Day Book upload is ONLY for Sales and Purchase
-            if vt_lower not in ("sales", "purchase"):
+            # Process financial voucher types; skip Contra / Stock Journal / Physical Stock
+            if vt_lower not in ("sales", "purchase", "receipt", "payment", "journal", "credit note", "debit note"):
                 continue
 
             vch_no_val = row0[c_no] if c_no is not None and c_no < len(row0) else None
@@ -364,6 +373,47 @@ def parse_accounting_workbook(
                     "prefix": "",
                     "bookSource": "Day Book"
                 })
+
+            else:
+                # Receipt, Payment, Journal, Credit Note, Debit Note
+                vtype_norm = vch_type
+                for r_idx, row_item in tx:
+                    pname = clean_party_name(row_item[c_part] if c_part < len(row_item) else None)
+                    if is_internal_or_liquid(pname):
+                        continue
+
+                    dr, _ = parse_cell_amount(row_item[c_dr] if c_dr is not None and c_dr < len(row_item) else None)
+                    cr, _ = parse_cell_amount(row_item[c_cr] if c_cr is not None and c_cr < len(row_item) else None)
+                    if dr <= 0 and cr <= 0:
+                        continue
+
+                    dr_p = round(dr * 100) if dr > 0 else 0
+                    cr_p = round(cr * 100) if cr > 0 else 0
+                    clean_pname = pname.strip().lower()
+
+                    if clean_vno_str and not clean_vno_str.startswith("db-"):
+                        entry_sig = (vch_date, vt_lower, clean_vno_str, clean_pname, dr_p, cr_p)
+                        if entry_sig in seen_daybook_entries:
+                            continue
+                        seen_daybook_entries.add(entry_sig)
+
+                    v_id = make_vch_id(r_idx, vch_date, vtype_norm, vch_no or f"DB-{r0}", pname, dr_p, cr_p)
+                    vouchers.append({
+                        "id": v_id,
+                        "voucherNo": vch_no or f"DB-{r0}",
+                        "voucherType": vtype_norm,
+                        "voucherDate": vch_date,
+                        "partyName": pname,
+                        "partyId": "",
+                        "partyType": classify_party_name(pname),
+                        "debitPaise": dr_p,
+                        "creditPaise": cr_p,
+                        "debitAmount": dr if dr > 0 else 0.0,
+                        "creditAmount": cr if cr > 0 else 0.0,
+                        "narration": vtype_norm,
+                        "prefix": "",
+                        "bookSource": "Day Book"
+                    })
         total_debit_paise = sum(v["debitPaise"] for v in vouchers)
         total_credit_paise = sum(v["creditPaise"] for v in vouchers)
 

@@ -833,7 +833,15 @@ def clean_accounting_balances() -> dict[str, int]:
         v_count = cur.rowcount
         cur.execute("DELETE FROM opening_balances")
         ob_count = cur.rowcount
-        cur.execute("UPDATE parties SET balance_paise = 0, tally_status = 'unbenchmarked', tally_diff_paise = 0, has_authoritative_ledger = 0")
+        cur.execute("""
+            UPDATE parties
+            SET balance_paise = 0,
+                tally_opening_paise = NULL,
+                tally_closing_paise = NULL,
+                tally_status = 'unbenchmarked',
+                tally_diff_paise = 0,
+                has_authoritative_ledger = 0
+        """)
         p_count = cur.rowcount
         conn.commit()
     return {
@@ -1085,16 +1093,6 @@ def sync_opening_balances_from_trial_balance(filepath: str | None = None, conn =
     if not filepath or not os.path.exists(filepath):
         return {"status": "no_file", "message": "Trial balance file not found"}
     return import_opening_balances(filepath)
-
-
-def fix_opening_balances_from_debtor_balance(filepath: str | None = None, conn = None) -> dict[str, Any]:
-    """
-    Redirects to sync_opening_balances_from_trial_balance to ensure
-    Opening Balances are strictly taken from Trial Balance, while debtor balance files
-    are used strictly for closing balance matched/mismatched verification.
-    """
-    return sync_opening_balances_from_trial_balance(conn=conn)
-
 
 
 def apply_single_party_ledger(party_id: str, filepath_or_bytes: str | bytes, filename: str) -> dict[str, Any]:
@@ -1661,27 +1659,6 @@ def save_opening_balance(entry: dict[str, Any]) -> dict[str, Any]:
         conn.commit()
         entry["id"] = cursor.lastrowid
         return entry
-
-def load_opening_balances() -> dict[str, list[dict[str, Any]]]:
-    with get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT id, customer_id, as_of, amount_paise, direction, source, created_at FROM opening_balances ORDER BY id ASC")
-        rows = cursor.fetchall()
-        result: dict[str, list[dict[str, Any]]] = {}
-        for r in rows:
-            cust_id = r["customer_id"]
-            if cust_id not in result:
-                result[cust_id] = []
-            result[cust_id].append({
-                "id": r["id"],
-                "customerId": cust_id,
-                "asOf": r["as_of"],
-                "amountPaise": r["amount_paise"],
-                "direction": r["direction"],
-                "source": r["source"],
-                "createdAt": r["created_at"]
-            })
-        return result
 
 # ----------------- Vouchers & Transaction Ledger -----------------
 
@@ -2434,15 +2411,6 @@ def import_opening_balances(filepath: str, as_of: str = "") -> dict[str, Any]:
         "totalDebitPaise": data["totalDebitPaise"],
         "totalCreditPaise": data["totalCreditPaise"],
     }
-
-def zero_all_balances() -> dict[str, Any]:
-    """Zeroes all party balances and clears opening balances so fresh Excel can be imported."""
-    with get_connection() as conn:
-        cur = conn.cursor()
-        cur.execute("UPDATE parties SET balance_paise = 0")
-        cur.execute("DELETE FROM opening_balances")
-        conn.commit()
-    return {"success": True, "message": "All party balances successfully set to 0.00 and opening balances cleared."}
 
 def reclassify_all_parties_and_locations() -> dict[str, Any]:
     """Scans all existing parties in database and updates party_type, city, district, and state."""

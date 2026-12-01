@@ -181,3 +181,77 @@ def test_startup_deduplication_cleans_existing_duplicates():
         conn.execute("DELETE FROM vouchers WHERE party_id = 'TEST-DUP-PARTY'")
         conn.execute("DELETE FROM parties WHERE id = 'TEST-DUP-PARTY'")
         conn.commit()
+
+
+def test_zero_balance_clears_tally_benchmarks_and_prevents_double_balance(tmp_path):
+    """
+    Verify that clean_accounting_balances() clears vouchers, opening_balances,
+    tally_opening_paise, and tally_closing_paise, so re-uploading a Day Book
+    does NOT double or carry over stale opening balances.
+    """
+    import shutil
+    orig_db = db.DB_PATH
+    test_db = str(tmp_path / "test_zero_reset.db")
+    shutil.copy2(orig_db, test_db)
+    db.DB_PATH = test_db
+    try:
+        with db.get_connection() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO parties
+                (id, name, state, balance_paise, tally_opening_paise, tally_closing_paise, tally_status)
+                VALUES ('TEST-ZERO-1', 'TEST RULE ZERO STEEL', 'Punjab', 5000000, 2000000, 5000000, 'verified')
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO vouchers
+                (id, voucher_no, voucher_type, voucher_date, party_name, party_id, debit_paise, credit_paise, created_at)
+                VALUES ('VCH-Z-1', '101', 'Sales', '2026-04-10', 'TEST RULE ZERO STEEL', 'TEST-ZERO-1', 3000000, 0, '2026-04-10T00:00:00')
+                """
+            )
+            conn.commit()
+
+        # Zero all balances
+        res_clean = db.clean_accounting_balances()
+        assert res_clean["vouchersPurged"] >= 1
+
+        # Verify tally_opening_paise and tally_closing_paise are cleared
+        persisted = db.load_all_persisted_state()
+        party_row = next((d for d in persisted["debtors"] if d["id"] == "TEST-ZERO-1"), None)
+        assert party_row is not None
+        assert party_row["balance"] == 0.0
+        assert party_row["openingPaise"] == 0
+        assert party_row["tallyClosingPaise"] is None
+
+        # Upload Daybook with 1 Sales voucher of Rs 30,000
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Day Book"
+        ws.append(["Dura Ldh -"])
+        ws.append(["Day Book"])
+        ws.append(["1-Apr-26 to 31-Jul-26"])
+        ws.append(["Date", "Particulars", "", "", "Vch Type", "Vch No.", "Debit Amount", "Credit Amount"])
+        ws.append(["10-Apr-26", "TEST RULE ZERO STEEL", "", "", "Sales", "101", 30000, None])
+        ws.append([None, "Sales Dura", "", "", None, "", None, "30000.00 Cr"])
+
+        bio = io.BytesIO()
+        wb.save(bio)
+        excel_bytes = bio.getvalue()
+
+        parsed = parse_accounting_workbook(excel_bytes, filename="Daybook.xlsx")
+        res1 = db.save_vouchers_batch(parsed["vouchers"], file_sha="z1")
+        assert res1["insertedCount"] == 1
+
+        # Re-upload same Daybook -> 0 inserted, 1 skipped
+        res2 = db.save_vouchers_batch(parsed["vouchers"], file_sha="z2")
+        assert res2["insertedCount"] == 0
+        assert res2["skippedCount"] == 1
+
+        # Balance must be exactly Rs 30,000 (3000000 paise), NOT 50,000 or 60,000
+        persisted_after = db.load_all_persisted_state()
+        party_after = next((d for d in persisted_after["debtors"] if d["id"] == "TEST-ZERO-1"), None)
+        assert party_after["outstandingPaise"] == 3000000
+        assert party_after["balance"] == 30000.0
+    finally:
+        db.DB_PATH = orig_db
