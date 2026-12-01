@@ -252,7 +252,10 @@ def parse_accounting_workbook(
 
             vch_no_val = row0[c_no] if c_no is not None and c_no < len(row0) else None
             if isinstance(vch_no_val, datetime):
-                vch_no = vch_no_val.strftime("%d-%b-%y")
+                if vch_no_val.year < 1950:
+                    vch_no = str((vch_no_val - datetime(1899, 12, 30)).days)
+                else:
+                    vch_no = vch_no_val.strftime("%d-%b-%y")
             else:
                 vch_no = str(vch_no_val or "").strip()
 
@@ -516,7 +519,10 @@ def parse_accounting_workbook(
 
         vch_no_val = ws.cell(r, col_map.get("vch_no", p_col + 2)).value if "vch_no" in col_map else ""
         if isinstance(vch_no_val, datetime):
-            vch_no = vch_no_val.strftime("%d-%b-%y")
+            if vch_no_val.year < 1950:
+                vch_no = str((vch_no_val - datetime(1899, 12, 30)).days)
+            else:
+                vch_no = vch_no_val.strftime("%d-%b-%y")
         elif vch_no_val is not None:
             vch_no = str(vch_no_val).strip()
         else:
