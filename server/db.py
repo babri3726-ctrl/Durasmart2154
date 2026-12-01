@@ -2976,6 +2976,21 @@ DEFAULT_HRPB_EMPLOYEES = [
 ]
 DEFAULT_EMPLOYEE_PASSWORD = "DuraSmart@2026"
 
+DEFAULT_DISPATCH_STAFF = [
+    {
+        "id": "usr-emp-disp-01",
+        "emp_id": "EMP-DISP-01",
+        "name": "Gaurish Singla",
+        "username": "gaurish.singla",
+        "email": "singlagaurish94@gmail.com",
+        "phone": "98155 01606",
+        "role": "dispatch",
+        "department": "Dispatch",
+        "territory": "Dispatch & Yard",
+        "password": "2254/7601",
+    },
+]
+
 def seed_real_users(force: bool = False):
     """Ensures Owner Ishu Jindal and the 13 real HR-PB sales officers exist with secure hashed passwords."""
     with get_connection() as conn:
@@ -3065,6 +3080,42 @@ def seed_real_users(force: bool = False):
                 emp["territory"],
                 now,
                 now
+            ))
+
+        # Seed Dispatch / Non-Sales Staff with custom credentials
+        for staff in DEFAULT_DISPATCH_STAFF:
+            s_hash, s_salt = hash_password(staff["password"])
+            conn.execute("""
+                INSERT INTO users (
+                    id, username, email, phone, name, password_hash, salt,
+                    role, department, employee_id, sales_territory, active, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    username=excluded.username,
+                    email=excluded.email,
+                    phone=excluded.phone,
+                    name=excluded.name,
+                    password_hash=excluded.password_hash,
+                    salt=excluded.salt,
+                    role=excluded.role,
+                    department=excluded.department,
+                    employee_id=excluded.employee_id,
+                    sales_territory=excluded.sales_territory,
+                    updated_at=excluded.updated_at
+            """, (
+                staff["id"],
+                staff["username"],
+                staff["email"],
+                staff["phone"],
+                staff["name"],
+                s_hash,
+                s_salt,
+                staff["role"],
+                staff["department"],
+                staff["emp_id"],
+                staff["territory"],
+                now,
+                now,
             ))
 
         # Purge any dummy placeholder users from users table (preserving real sales officers)

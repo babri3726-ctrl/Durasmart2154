@@ -192,7 +192,24 @@ app.mount("/api/v1/slips", StaticFiles(directory=db.SLIPS_DIR), name="slips")
 INITIAL_CUSTOMERS = []
 INITIAL_ORDERS = []
 
-INITIAL_EMPLOYEES = []
+INITIAL_EMPLOYEES = [
+    {
+        "id": "EMP-DISP-01",
+        "name": "Gaurish Singla",
+        "role": "Yard Dispatch",
+        "department": "Dispatch",
+        "phone": "98155 01606",
+        "email": "singlagaurish94@gmail.com",
+        "city": "Dispatch & Yard",
+        "salesTerritory": "Dispatch & Yard",
+        "monthlyTargetQty": "0.000",
+        "dispatchedQty": "0.000",
+        "pendingQty": "0.000",
+        "targetUnit": "MT",
+        "active": True,
+        "mayDispatch": True,
+    }
+]
 
 INITIAL_PRODUCTS = [
     {
@@ -306,7 +323,10 @@ try:
             }
             for i, sp_name in enumerate(sp_set)
         ]
-        STATE["employees"] = list(sp_employees)
+        STATE["employees"] = list(sp_employees) + [
+            e for e in INITIAL_EMPLOYEES
+            if not any(sp["id"] == e["id"] for sp in sp_employees)
+        ]
 except Exception as e:
     print(f"Warning: Failed to load sales targets from Book1: {e}")
 
