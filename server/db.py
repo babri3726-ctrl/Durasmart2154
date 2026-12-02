@@ -2081,11 +2081,12 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
         cur = conn.cursor()
 
         # Load existing voucher IDs and business signatures for idempotency (Rule 2)
+        from collections import defaultdict
         cur.execute("SELECT id, party_id, LOWER(TRIM(voucher_no)), LOWER(TRIM(voucher_type)), voucher_date, debit_paise, credit_paise FROM vouchers")
         existing_v_ids = set()
         existing_signatures = set()
         existing_all_no_vno = set()
-        existing_blank_no_vno = set()
+        existing_blank_rows: dict[tuple, list[str]] = defaultdict(list)
         for row in cur.fetchall():
             v_id_val, pid_val, vno_val, vtype_val, vdate_val, dr_val, cr_val = row
             existing_v_ids.add(v_id_val)
@@ -2095,7 +2096,7 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
             no_vno_sig = (pid_val, vtype_val, vdate_val, dr_val, cr_val)
             existing_all_no_vno.add(no_vno_sig)
             if not clean_db_vno:
-                existing_blank_no_vno.add(no_vno_sig)
+                existing_blank_rows[no_vno_sig].append(v_id_val)
 
         for v in vouchers:
             v_id = v["id"]
@@ -2125,11 +2126,21 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
             # Rule 2: If an entry already exists in the panel database (same party, voucher_no, voucher_type, date, amounts), DO NOT write again
             sig = (party_id, clean_vno_sig, vch_type.lower(), vch_date, dr_paise, cr_paise)
             no_vno_sig = (party_id, vch_type.lower(), vch_date, dr_paise, cr_paise)
-            is_cust_ledger = cur_book.startswith("Customer Ledger")
-            if sig in existing_signatures or (
-                is_cust_ledger
-                and ((not clean_vno_sig and no_vno_sig in existing_all_no_vno) or (no_vno_sig in existing_blank_no_vno))
-            ):
+            if sig in existing_signatures:
+                skipped += 1
+                continue
+            if not clean_vno_sig and no_vno_sig in existing_all_no_vno:
+                skipped += 1
+                continue
+            if clean_vno_sig and existing_blank_rows.get(no_vno_sig):
+                # Upgrade the existing blank/synthetic voucher_no row in-place instead of inserting a duplicate
+                old_vid = existing_blank_rows[no_vno_sig].pop(0)
+                cur.execute(
+                    "UPDATE vouchers SET voucher_no = ?, book_source = COALESCE(NULLIF(?, ''), book_source) WHERE id = ?",
+                    (vch_no, cur_book, old_vid),
+                )
+                existing_signatures.add(sig)
+                affected_party_ids.add(party_id)
                 skipped += 1
                 continue
 
@@ -2157,6 +2168,10 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
             if cur.rowcount > 0:
                 inserted += 1
                 existing_v_ids.add(v_id)
+                existing_signatures.add(sig)
+                existing_all_no_vno.add(no_vno_sig)
+                if not clean_vno_sig:
+                    existing_blank_rows[no_vno_sig].append(v_id)
                 affected_party_ids.add(party_id)
             else:
                 skipped += 1
@@ -2177,6 +2192,55 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
 
 def reconcile_discount_vouchers(vouchers: list[dict[str, Any]], file_sha: str = "") -> dict[str, Any]:
     return save_vouchers_batch(vouchers, file_sha=file_sha)
+
+
+def deduplicate_synthetic_vouchers() -> dict[str, Any]:
+    """
+    Removes redundant blank/synthetic voucher_no rows (DB-xxx, JV-xxx, BNK-xxx, VCH-xxx, ROW-xxx, '')
+    when a real voucher_no row with identical (party_id, voucher_type, voucher_date, debit_paise, credit_paise)
+    already exists, then recomputes affected party balances.
+    """
+    from collections import defaultdict
+
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, party_id, LOWER(TRIM(voucher_no)), LOWER(TRIM(voucher_type)), voucher_date, debit_paise, credit_paise FROM vouchers"
+        )
+        groups: dict[tuple, list[tuple[str, bool]]] = defaultdict(list)
+        for vid, pid, vno, vtype, vdate, dr, cr in cur.fetchall():
+            clean_vno = re.sub(r'\(optional\)', '', vno or '', flags=re.IGNORECASE).strip().lower()
+            is_synth = not clean_vno or clean_vno.startswith(("db-", "jv-", "bnk-", "vch-", "row-"))
+            groups[(pid, vtype, vdate, dr, cr)].append((vid, is_synth))
+
+        to_delete: list[str] = []
+        affected_parties: set[str] = set()
+        for key, items in groups.items():
+            if len(items) <= 1:
+                continue
+            real_count = sum(1 for _, is_synth in items if not is_synth)
+            synth_ids = [vid for vid, is_synth in items if is_synth]
+            if real_count > 0 and synth_ids:
+                remove_n = min(real_count, len(synth_ids))
+                to_delete.extend(synth_ids[:remove_n])
+                affected_parties.add(key[0])
+
+        if to_delete:
+            for i in range(0, len(to_delete), 500):
+                batch = to_delete[i : i + 500]
+                placeholders = ",".join("?" for _ in batch)
+                cur.execute(f"DELETE FROM vouchers WHERE id IN ({placeholders})", batch)
+
+            for pid in affected_parties:
+                recompute_party_balance(pid, conn)
+
+            conn.commit()
+
+    return {
+        "status": "success",
+        "removedCount": len(to_delete),
+        "affectedPartiesCount": len(affected_parties),
+    }
 
 def reconcile_roundoff_vouchers(vouchers: list[dict[str, Any]], file_sha: str = "") -> dict[str, Any]:
     return save_vouchers_batch(vouchers, file_sha=file_sha)

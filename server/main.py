@@ -360,6 +360,12 @@ try:
             print(f"Restored {_ob_restore['restoredCount']} missing/zero opening balances on startup.")
     except Exception as _ob_err:
         print(f"Warning: opening balance restore check failed: {_ob_err}")
+    try:
+        _dedup_res = db.deduplicate_synthetic_vouchers()
+        if _dedup_res.get("removedCount"):
+            print(f"Deduplicated {_dedup_res['removedCount']} synthetic/blank vouchers across {_dedup_res['affectedPartiesCount']} parties on startup.")
+    except Exception as _dedup_err:
+        print(f"Warning: synthetic voucher dedup check failed: {_dedup_err}")
     _persisted = db.load_all_persisted_state()
     if _persisted.get("orders"):
         STATE["orders"] = _persisted["orders"]
