@@ -124,6 +124,8 @@ export interface ServerPage<T> {
     verifiedCount?: number;
     unbenchmarkedCount?: number;
     totalCount?: number;
+    totalReceivablesPaise?: number;
+    withOutstandingCount?: number;
   };
 }
 
@@ -2096,6 +2098,9 @@ export interface ServerDebtor {
   tallyDiff?: number;
   tallyDiffPaise?: number;
   hasAuthoritativeLedger?: boolean;
+  maxAgingDays?: number;
+  agingBucket?: '90+' | '61-90' | '31-60' | '0-30' | 'none' | string;
+  lastTxnDate?: string | null;
 }
 
 export interface ListDebtorsParams {
@@ -2107,6 +2112,12 @@ export interface ListDebtorsParams {
   partyType?: 'customer' | 'supplier' | string;
   ledgerType?: 'debtors' | 'creditors' | string;
   activeOnly?: boolean;
+  sortBy?: 'aging_desc' | 'aging_asc' | 'balance_desc' | 'balance_asc' | 'name_asc' | 'name_desc' | string;
+  letter?: string;
+  minAmount?: number;
+  maxAmount?: number;
+  dateFrom?: string;
+  dateTo?: string;
   page?: number;
   pageSize?: number;
 }
@@ -2121,6 +2132,12 @@ export function listDebtors(params: ListDebtorsParams = {}): Promise<ServerPage<
   if (params.partyType) query.set('partyType', params.partyType);
   if (params.ledgerType) query.set('ledgerType', params.ledgerType);
   if (params.activeOnly) query.set('activeOnly', 'true');
+  if (params.sortBy) query.set('sortBy', params.sortBy);
+  if (params.letter && params.letter !== 'all') query.set('letter', params.letter);
+  if (params.minAmount !== undefined && !Number.isNaN(params.minAmount)) query.set('minAmount', String(params.minAmount));
+  if (params.maxAmount !== undefined && !Number.isNaN(params.maxAmount)) query.set('maxAmount', String(params.maxAmount));
+  if (params.dateFrom) query.set('dateFrom', params.dateFrom);
+  if (params.dateTo) query.set('dateTo', params.dateTo);
   if (params.page) query.set('page', String(params.page));
   query.set('pageSize', String(params.pageSize ?? 50));
   return send<ServerPage<ServerDebtor>>(`/debtors?${query.toString()}`);

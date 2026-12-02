@@ -2332,6 +2332,12 @@ def get_debtors(
     partyType: str | None = None,
     ledgerType: str | None = None,
     activeOnly: bool = False,
+    sortBy: str | None = None,
+    letter: str | None = None,
+    minAmount: float | None = None,
+    maxAmount: float | None = None,
+    dateFrom: str | None = None,
+    dateTo: str | None = None,
     page: int = 1,
     pageSize: int = 50,
     authorization: str | None = Header(None),
@@ -2403,6 +2409,25 @@ def get_debtors(
     if activeOnly:
         items = [d for d in items if float(d.get("balance", 0.0) or 0.0) > 0 or int(d.get("outstandingPaise", 0) or 0) > 0]
 
+    # A-Z first-letter filter
+    if letter and letter.strip() and letter.strip().lower() != "all":
+        ltr = letter.strip().upper()[0]
+        items = [d for d in items if (d.get("name") or "").strip().upper().startswith(ltr)]
+
+    # Amount range filter (rupees, uses absolute or signed balance depending on filter)
+    if minAmount is not None:
+        items = [d for d in items if abs(float(d.get("balance", 0.0) or 0.0)) >= minAmount]
+    if maxAmount is not None:
+        items = [d for d in items if abs(float(d.get("balance", 0.0) or 0.0)) <= maxAmount]
+
+    # Last transaction date filter (YYYY-MM-DD)
+    if dateFrom and dateFrom.strip():
+        df = dateFrom.strip()[:10]
+        items = [d for d in items if (d.get("lastTxnDate") or "") >= df]
+    if dateTo and dateTo.strip():
+        dt = dateTo.strip()[:10]
+        items = [d for d in items if (d.get("lastTxnDate") or "") and (d.get("lastTxnDate") or "") <= dt]
+
     # Status summary counts before statusFilter
     mismatch_total = sum(1 for d in items if d.get("tallyStatus") == "mismatch")
     verified_total = sum(1 for d in items if d.get("tallyStatus") == "verified")
@@ -2412,14 +2437,43 @@ def get_debtors(
         sf = statusFilter.lower().strip()
         items = [d for d in items if (d.get("tallyStatus") or "unbenchmarked").lower() == sf]
 
-    # Sort so that debtors with outstanding balances appear first (highest balance to lowest), followed by name
-    items.sort(
-        key=lambda d: (
-            float(d.get("balance", 0.0) or 0.0) > 0,
-            float(d.get("balance", 0.0) or 0.0),
-        ),
-        reverse=True,
-    )
+    # Full-dataset KPI summary across all matching items (not just the current page)
+    total_receivables_paise = sum(int(round(float(d.get("balance", 0.0) or 0.0) * 100)) for d in items)
+    with_outstanding_count = sum(1 for d in items if abs(float(d.get("balance", 0.0) or 0.0)) > 0)
+
+    sort_mode = (sortBy or "balance_desc").strip().lower()
+    if sort_mode == "aging_desc":
+        items.sort(
+            key=lambda d: (
+                int(d.get("maxAgingDays", 0) or 0) > 0,
+                int(d.get("maxAgingDays", 0) or 0),
+                float(d.get("balance", 0.0) or 0.0),
+            ),
+            reverse=True,
+        )
+    elif sort_mode == "aging_asc":
+        items.sort(
+            key=lambda d: (
+                int(d.get("maxAgingDays", 0) or 0) <= 0,
+                int(d.get("maxAgingDays", 0) or 0),
+                -float(d.get("balance", 0.0) or 0.0),
+            )
+        )
+    elif sort_mode == "balance_asc":
+        items.sort(key=lambda d: float(d.get("balance", 0.0) or 0.0))
+    elif sort_mode == "name_asc":
+        items.sort(key=lambda d: (d.get("name") or "").strip().lower())
+    elif sort_mode == "name_desc":
+        items.sort(key=lambda d: (d.get("name") or "").strip().lower(), reverse=True)
+    else:
+        # Default: highest balance to lowest
+        items.sort(
+            key=lambda d: (
+                float(d.get("balance", 0.0) or 0.0) > 0,
+                float(d.get("balance", 0.0) or 0.0),
+            ),
+            reverse=True,
+        )
 
     total = len(items)
     start = (page - 1) * pageSize
@@ -2453,6 +2507,9 @@ def get_debtors(
         row["tallyDiff"] = d.get("tallyDiff", 0.0)
         row["tallyDiffPaise"] = d.get("tallyDiffPaise", 0)
         row["hasAuthoritativeLedger"] = d.get("hasAuthoritativeLedger", False)
+        row["maxAgingDays"] = int(d.get("maxAgingDays", 0) or 0)
+        row["agingBucket"] = d.get("agingBucket") or "none"
+        row["lastTxnDate"] = d.get("lastTxnDate")
         enriched.append(row)
 
     return {
@@ -2465,7 +2522,9 @@ def get_debtors(
             "mismatchCount": mismatch_total,
             "verifiedCount": verified_total,
             "unbenchmarkedCount": unbenchmarked_total,
-            "totalCount": total
+            "totalCount": total,
+            "totalReceivablesPaise": total_receivables_paise,
+            "withOutstandingCount": with_outstanding_count,
         }
     }
 

@@ -1517,6 +1517,61 @@ def load_all_persisted_state() -> dict[str, Any]:
             ob_by_customer[ob["customer_id"]] = (signed_paise, ob["direction"] or "debit")
 
         from .ledger_classifier import is_sundry_debtor, is_sundry_creditor
+        from collections import defaultdict
+
+        # Precompute per-party last transaction date & debit/credit voucher streams for FIFO Bill Aging
+        cur.execute(
+            "SELECT party_id, voucher_date, debit_paise, credit_paise FROM vouchers ORDER BY voucher_date ASC"
+        )
+        v_credits_by_party: dict[str, int] = defaultdict(int)
+        v_debits_by_party: dict[str, list[tuple[str, int]]] = defaultdict(list)
+        last_txn_by_party: dict[str, str] = {}
+        for v_pid, v_date, v_dr, v_cr in cur.fetchall():
+            if not v_pid:
+                continue
+            vd = (v_date or "").strip()[:10]
+            if vd and (v_pid not in last_txn_by_party or vd > last_txn_by_party[v_pid]):
+                last_txn_by_party[v_pid] = vd
+            if v_cr and v_cr > 0:
+                v_credits_by_party[v_pid] += int(v_cr)
+            if v_dr and v_dr > 0:
+                v_debits_by_party[v_pid].append((vd, int(v_dr)))
+
+        today_dt = datetime.now().date()
+
+        def _compute_fifo_aging(pid: str, bal_p: int, signed_ob_p: int) -> tuple[int, str]:
+            if bal_p <= 0:
+                return 0, "none"
+            rem_cr = v_credits_by_party.get(pid, 0)
+            if signed_ob_p < 0:
+                rem_cr += abs(signed_ob_p)
+            oldest_date_str: str | None = None
+            if signed_ob_p > 0:
+                if rem_cr >= signed_ob_p:
+                    rem_cr -= signed_ob_p
+                else:
+                    oldest_date_str = "2026-04-01"
+            if oldest_date_str is None:
+                for vd, dr_p in v_debits_by_party.get(pid, []):
+                    if rem_cr >= dr_p:
+                        rem_cr -= dr_p
+                    else:
+                        oldest_date_str = vd or "2026-04-01"
+                        break
+            if not oldest_date_str:
+                return 0, "0-30"
+            try:
+                parsed_d = datetime.strptime(oldest_date_str[:10], "%Y-%m-%d").date()
+                days = max(0, (today_dt - parsed_d).days)
+            except Exception:
+                days = 0
+            if days > 90:
+                return days, "90+"
+            if days > 60:
+                return days, "61-90"
+            if days > 30:
+                return days, "31-60"
+            return days, "0-30"
 
         cur.execute("SELECT * FROM parties ORDER BY name ASC")
         parties = cur.fetchall()
@@ -1537,6 +1592,7 @@ def load_all_persisted_state() -> dict[str, Any]:
                 norm_c = (p["name"] or "").strip().lower()
                 if norm_c not in seen_creditor_names:
                     seen_creditor_names.add(norm_c)
+                    c_aging_days, c_aging_bucket = _compute_fifo_aging(p["id"], bal_paise, 0)
                     creditors.append({
                         "id": p["id"],
                         "name": p["name"],
@@ -1552,6 +1608,9 @@ def load_all_persisted_state() -> dict[str, Any]:
                         "status": p["status"] or "active",
                         "partyType": "supplier",
                         "party_type": "supplier",
+                        "maxAgingDays": c_aging_days,
+                        "agingBucket": c_aging_bucket,
+                        "lastTxnDate": last_txn_by_party.get(p["id"]),
                         "tallyClosingPaise": p["tally_closing_paise"] if "tally_closing_paise" in p.keys() else None,
                         "tallyClosing": round(p["tally_closing_paise"] / 100.0, 2) if ("tally_closing_paise" in p.keys() and p["tally_closing_paise"] is not None) else None,
                         "tallyStatus": p["tally_status"] if ("tally_status" in p.keys() and p["tally_status"]) else "verified",
@@ -1584,6 +1643,7 @@ def load_all_persisted_state() -> dict[str, Any]:
                 t_diff_paise = p["tally_diff_paise"] if ("tally_diff_paise" in p.keys() and p["tally_diff_paise"] is not None) else 0
                 t_status = p["tally_status"] if ("tally_status" in p.keys() and p["tally_status"]) else "unbenchmarked"
 
+            d_aging_days, d_aging_bucket = _compute_fifo_aging(p["id"], bal_paise, signed_ob)
             d_row = {
                 "id": p["id"],
                 "name": p["name"],
@@ -1610,6 +1670,9 @@ def load_all_persisted_state() -> dict[str, Any]:
                 "invoiceCount": 0,
                 "orderCount": 0,
                 "lastPaymentDate": None,
+                "maxAgingDays": d_aging_days,
+                "agingBucket": d_aging_bucket,
+                "lastTxnDate": last_txn_by_party.get(p["id"]),
                 "tallyClosingPaise": p["tally_closing_paise"] if "tally_closing_paise" in p.keys() else None,
                 "tallyClosing": round(p["tally_closing_paise"] / 100.0, 2) if ("tally_closing_paise" in p.keys() and p["tally_closing_paise"] is not None) else None,
                 "tallyOpeningPaise": p["tally_opening_paise"] if "tally_opening_paise" in p.keys() else None,

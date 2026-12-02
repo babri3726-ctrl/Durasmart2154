@@ -1663,6 +1663,12 @@ function DebtorListCard() {
   const [page, setPage] = useState(1);
   const [activeOnly, setActiveOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'mismatch' | 'verified' | 'unbenchmarked'>('all');
+  const [sortBy, setSortBy] = useState<'aging_desc' | 'aging_asc' | 'balance_desc' | 'balance_asc' | 'name_asc' | 'name_desc'>('aging_desc');
+  const [letterFilter, setLetterFilter] = useState<string>('all');
+  const [minAmount, setMinAmount] = useState<string>('');
+  const [maxAmount, setMaxAmount] = useState<string>('');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
   const [syncingBenchmarks, setSyncingBenchmarks] = useState(false);
   const [benchmarksMessage, setBenchmarksMessage] = useState<string | null>(null);
   const [syncingHrPb, setSyncingHrPb] = useState(false);
@@ -1751,17 +1757,26 @@ function DebtorListCard() {
   }, []);
 
   const load = useCallback(
-    (folded: string, p: number) =>
-      listDebtors({
+    (folded: string, p: number) => {
+      const parsedMin = minAmount.trim() !== '' ? Number(minAmount) : undefined;
+      const parsedMax = maxAmount.trim() !== '' ? Number(maxAmount) : undefined;
+      return listDebtors({
         q: folded || undefined,
         activeOnly: activeOnly ? true : undefined,
         statusFilter: statusFilter !== 'all' ? statusFilter : undefined,
         ledgerType: ledgerType,
         partyType: ledgerType === 'creditors' ? 'supplier' : 'customer',
+        sortBy,
+        letter: letterFilter !== 'all' ? letterFilter : undefined,
+        minAmount: parsedMin !== undefined && !Number.isNaN(parsedMin) ? parsedMin : undefined,
+        maxAmount: parsedMax !== undefined && !Number.isNaN(parsedMax) ? parsedMax : undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
         page: p,
         pageSize: PAGE_SIZE,
-      }),
-    [activeOnly, statusFilter, ledgerType],
+      });
+    },
+    [activeOnly, statusFilter, ledgerType, sortBy, letterFilter, minAmount, maxAmount, dateFrom, dateTo],
   );
 
   const handleSyncBenchmarks = async () => {
@@ -2121,8 +2136,12 @@ function DebtorListCard() {
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 mb-5">
         <KpiCard
           label={ledgerType === 'creditors' ? "Total Creditors Balance (Payables)" : "Total Receivables"}
-          value={rupees(rows.reduce((acc, r) => acc + Math.round((parseFloat(String(r.balance || 0)) || 0) * 100), 0))}
-          hint={ledgerType === 'creditors' ? "Suppliers, mills & vendors (Tally)" : "Across verified dealers"}
+          value={rupees(
+            summary?.totalReceivablesPaise !== undefined
+              ? summary.totalReceivablesPaise
+              : rows.reduce((acc, r) => acc + Math.round((parseFloat(String(r.balance || 0)) || 0) * 100), 0)
+          )}
+          hint={ledgerType === 'creditors' ? "Suppliers, mills & vendors (Tally)" : "Across all matching accounts"}
           gradient={ledgerType === 'creditors' ? "from-purple-600 to-indigo-600" : "from-amber-600 to-orange-600"}
           icon={<AlertTriangle size={20} />}
         />
@@ -2135,7 +2154,11 @@ function DebtorListCard() {
         />
         <KpiCard
           label={ledgerType === 'creditors' ? "Parties with Balance" : "With Outstanding"}
-          value={`${rows.filter((r) => Math.abs(parseFloat(String(r.balance || 0)) || 0) > 0).length} Parties`}
+          value={`${
+            summary?.withOutstandingCount !== undefined
+              ? summary.withOutstandingCount
+              : rows.filter((r) => Math.abs(parseFloat(String(r.balance || 0)) || 0) > 0).length
+          } Parties`}
           hint={ledgerType === 'creditors' ? "Suppliers with closing dues" : "Dues pending recovery"}
           gradient={ledgerType === 'creditors' ? "from-indigo-600 to-blue-600" : "from-red-600 to-rose-600"}
           icon={<ShieldAlert size={20} />}
@@ -2294,6 +2317,114 @@ function DebtorListCard() {
           </button>
         </div>
       )}
+      <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-canvas/30 p-2">
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] font-bold uppercase tracking-wide text-muted">Sort</span>
+          <select
+            value={sortBy}
+            onChange={(e) => {
+              setSortBy(e.target.value as any);
+              setPage(1);
+            }}
+            className="rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-semibold text-ink focus:outline-none"
+          >
+            <option value="aging_desc">Bill Aging (Most → Least)</option>
+            <option value="aging_asc">Bill Aging (Least → Most)</option>
+            <option value="balance_desc">Balance (High → Low)</option>
+            <option value="balance_asc">Balance (Low → High)</option>
+            <option value="name_asc">Name (A → Z)</option>
+            <option value="name_desc">Name (Z → A)</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] font-bold uppercase tracking-wide text-muted">A–Z</span>
+          <select
+            value={letterFilter}
+            onChange={(e) => {
+              setLetterFilter(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-semibold text-ink focus:outline-none"
+          >
+            <option value="all">All Letters</option>
+            {'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((ch) => (
+              <option key={ch} value={ch}>
+                {ch}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <span className="text-[10px] font-bold uppercase tracking-wide text-muted">Amount ₹</span>
+          <input
+            type="number"
+            min="0"
+            value={minAmount}
+            onChange={(e) => {
+              setMinAmount(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Min"
+            className="w-20 rounded-md border border-line bg-surface px-2 py-1 text-[11px] text-ink focus:outline-none"
+          />
+          <span className="text-[10px] text-muted">–</span>
+          <input
+            type="number"
+            min="0"
+            value={maxAmount}
+            onChange={(e) => {
+              setMaxAmount(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Max"
+            className="w-20 rounded-md border border-line bg-surface px-2 py-1 text-[11px] text-ink focus:outline-none"
+          />
+        </div>
+
+        <div className="flex items-center gap-1">
+          <span className="text-[10px] font-bold uppercase tracking-wide text-muted">Date</span>
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => {
+              setDateFrom(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-md border border-line bg-surface px-2 py-1 text-[11px] text-ink focus:outline-none"
+          />
+          <span className="text-[10px] text-muted">–</span>
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => {
+              setDateTo(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-md border border-line bg-surface px-2 py-1 text-[11px] text-ink focus:outline-none"
+          />
+        </div>
+
+        {(sortBy !== 'aging_desc' || letterFilter !== 'all' || minAmount !== '' || maxAmount !== '' || dateFrom !== '' || dateTo !== '') && (
+          <button
+            type="button"
+            onClick={() => {
+              setSortBy('aging_desc');
+              setLetterFilter('all');
+              setMinAmount('');
+              setMaxAmount('');
+              setDateFrom('');
+              setDateTo('');
+              setPage(1);
+            }}
+            className="ml-auto rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-muted hover:text-ink"
+          >
+            Reset Filters
+          </button>
+        )}
+      </div>
+
       <div className="mb-3">
         <LiveSyncBar sync={sync} busy={state === 'loading'} />
       </div>
@@ -2349,9 +2480,25 @@ function DebtorListCard() {
                     >
                       <td className="px-3 py-2 align-middle">
                         <div className="flex flex-col gap-0.5">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold text-ink">{partyTitle}</span>
                             <span className="text-[10px] text-faint">{row.id || row.customerId}</span>
+                            {typeof row.maxAgingDays === 'number' && row.maxAgingDays > 0 && (
+                              <span
+                                className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold border ${
+                                  row.maxAgingDays > 90
+                                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                    : row.maxAgingDays > 60
+                                      ? 'bg-orange-50 border-orange-200 text-orange-700'
+                                      : row.maxAgingDays > 30
+                                        ? 'bg-amber-50 border-amber-200 text-amber-700'
+                                        : 'bg-sky-50 border-sky-200 text-sky-700'
+                                }`}
+                                title={`Oldest unpaid bill aging: ${row.maxAgingDays} days`}
+                              >
+                                {row.maxAgingDays}d Aging
+                              </span>
+                            )}
                           </div>
                           {ledgerType === 'creditors' ? (
                             <div className="flex items-center gap-1 mt-0.5">
