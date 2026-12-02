@@ -3761,10 +3761,10 @@ def get_discount_ledger():
 @app.get("/api/v1/app/version")
 def get_app_version():
     return {
-        "version_code": 23,
-        "version_name": "1.1.10",
+        "version_code": 24,
+        "version_name": "1.1.11",
         "download_url": "/api/v1/app/latest-apk",
-        "release_notes": "Faster Stock Inventory loading (GZip + background prefetch), persistent stock sync across restarts, and Excel-style Metal & UPVC views.",
+        "release_notes": "Updated version alignment (v1.1.11), faster Stock Inventory loading (GZip + background prefetch), persistent stock sync across restarts, and Excel-style Metal & UPVC views.",
         "mandatory": False,
         "published_at": datetime.now().isoformat()
     }

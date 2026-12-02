@@ -117,8 +117,8 @@ class MockRepository extends ChangeNotifier {
   int? serverActiveDealers;
   int? serverSalesTeamCount;
   List<SalespersonSummary> salespersonSummaries = [];
-  static const int currentVersionCode = 22;
-  static const String currentVersionName = '1.1.9';
+  static const int currentVersionCode = 24;
+  static const String currentVersionName = '1.1.11';
   AppUpdateInfo? availableUpdate;
   Timer? _syncTimer;
 
