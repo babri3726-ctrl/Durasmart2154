@@ -117,8 +117,8 @@ class MockRepository extends ChangeNotifier {
   int? serverActiveDealers;
   int? serverSalesTeamCount;
   List<SalespersonSummary> salespersonSummaries = [];
-  static const int currentVersionCode = 25;
-  static const String currentVersionName = '1.1.12';
+  static const int currentVersionCode = 26;
+  static const String currentVersionName = '1.1.13';
   AppUpdateInfo? availableUpdate;
   Timer? _syncTimer;
 
@@ -1309,6 +1309,9 @@ class MockRepository extends ChangeNotifier {
       'paymentTerms': paymentTerms,
       'notes': notes,
       'status': 'pendingApproval',
+      if (photos.isNotEmpty)
+        'slipImageData':
+            'data:image/jpeg;base64,${base64Encode(photos.first.bytes)}',
       'lines': items
           .map(
             (i) => {
@@ -1325,6 +1328,9 @@ class MockRepository extends ChangeNotifier {
     }).then((createdRes) {
       if (createdRes != null && createdRes['id'] != null) {
         final realOrder = SalesOrder.fromJson(createdRes);
+        if (photos.isNotEmpty) {
+          realOrder.orderPhotos = photos;
+        }
         final idx = orders.indexWhere((o) => o.id == order.id || o.number == order.number);
         if (idx != -1) {
           orders[idx] = realOrder;
@@ -1385,12 +1391,14 @@ class MockRepository extends ChangeNotifier {
     String? paymentTerms,
     DateTime? expectedDispatchDate,
     String? notes,
+    List<DemoPhoto>? photos,
   }) {
     final idx = orders.indexWhere((o) => o.id == id);
     if (idx == -1) return null;
     final old = orders[idx];
     final custId = customerId ?? old.customerId;
     final customer = customerById(custId);
+    final updatedPhotos = photos ?? old.orderPhotos;
     final updated = SalesOrder(
       id: old.id,
       number: old.number,
@@ -1403,7 +1411,8 @@ class MockRepository extends ChangeNotifier {
       expectedDispatchDate: expectedDispatchDate ?? old.expectedDispatchDate,
       notes: notes ?? old.notes,
       status: old.status,
-      orderPhotos: old.orderPhotos,
+      orderPhotos: updatedPhotos,
+      slipImageUrl: old.slipImageUrl,
     );
     orders[idx] = updated;
 
@@ -1416,6 +1425,9 @@ class MockRepository extends ChangeNotifier {
       if (dueDate != null)
         'dueDate': dueDate.toIso8601String().substring(0, 10),
       if (notes != null) 'notes': notes,
+      if (photos != null && photos.isNotEmpty)
+        'slipImageData':
+            'data:image/jpeg;base64,${base64Encode(photos.first.bytes)}',
       if (items != null)
         'lines': items
             .map(

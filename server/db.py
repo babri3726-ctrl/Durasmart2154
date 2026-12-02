@@ -557,7 +557,7 @@ def save_order(order: dict[str, Any]) -> dict[str, Any]:
     raw_img = order.get("slipImageData") or order.get("slipImageUrl")
     slip_url = save_slip_image(order_id, raw_img)
     order["slipImageUrl"] = slip_url
-    order["slipImageData"] = None
+    order["slipImageData"] = slip_url
 
     customer_id = order.get("customerId", "CUST-WALKIN")
     customer_name = order.get("customerName", "Direct Dealer")
@@ -1745,6 +1745,7 @@ def load_all_persisted_state() -> dict[str, Any]:
                 "lastDispatchDate": last_disp_date,
                 "notes": o["notes"],
                 "slipImageUrl": o["slip_image_url"],
+                "slipImageData": o["slip_image_url"],
                 "totalPaise": o["total_paise"],
                 "valuePaise": o["total_paise"],
                 "lines": lines,
@@ -1834,6 +1835,8 @@ def load_all_persisted_state() -> dict[str, Any]:
                 "reviewedAt": d["reviewed_at"] if "reviewed_at" in d.keys() else None,
                 "reviewedBy": d["reviewed_by"] if "reviewed_by" in d.keys() else None,
                 "reviewedByName": d["reviewed_by_name"] if "reviewed_by_name" in d.keys() else None,
+                "slipImageUrl": d["slip_image_url"] if "slip_image_url" in d.keys() else None,
+                "slipImageData": d["slip_image_url"] if "slip_image_url" in d.keys() else None,
                 "lineCount": len(d_lines),
                 "lines": d_lines,
             })

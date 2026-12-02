@@ -1,7 +1,11 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../data/models.dart';
+import 'api_sync_service.dart';
 import 'share_service.dart';
 import 'theme.dart';
 
@@ -1201,6 +1205,146 @@ class ProgressRow extends StatelessWidget {
             minHeight: 7,
             backgroundColor: const Color(0xFFEBEDF5),
             color: color ?? AppColors.purple,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Displays an attached order slip photo from either local in-memory bytes
+/// or a server-hosted URL/data-URI, with tap-to-zoom full screen viewer.
+class SlipPhotoSection extends StatelessWidget {
+  const SlipPhotoSection({
+    super.key,
+    this.localPhotos = const [],
+    this.networkUrl,
+    this.title = 'Order Slip Photo',
+    this.size = 110,
+  });
+
+  final List<DemoPhoto> localPhotos;
+  final String? networkUrl;
+  final String title;
+  final double size;
+
+  Uint8List? _decodeDataUri(String uri) {
+    try {
+      final idx = uri.indexOf(',');
+      final b64 = idx >= 0 ? uri.substring(idx + 1) : uri;
+      return base64Decode(b64);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _openZoomDialog(BuildContext context, Widget imageWidget) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(12),
+        child: Stack(
+          children: [
+            InteractiveViewer(
+              minScale: 0.8,
+              maxScale: 4.0,
+              child: Center(child: imageWidget),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: IconButton(
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.black54,
+                  foregroundColor: Colors.white,
+                ),
+                icon: const Icon(Icons.close_rounded),
+                onPressed: () => Navigator.of(ctx).pop(),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final resolved = ApiSyncService.resolveMediaUrl(networkUrl);
+    if (localPhotos.isEmpty && resolved == null) {
+      return const SizedBox.shrink();
+    }
+
+    if (localPhotos.isNotEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: AppText.heading),
+          const SizedBox(height: 8),
+          PhotoStrip(photos: localPhotos, size: size),
+        ],
+      );
+    }
+
+    final isDataUri = resolved!.startsWith('data:');
+    final decodedBytes = isDataUri ? _decodeDataUri(resolved) : null;
+    if (isDataUri && decodedBytes == null) {
+      return const SizedBox.shrink();
+    }
+
+    final thumb = isDataUri
+        ? Image.memory(decodedBytes!, width: size, height: size, fit: BoxFit.cover)
+        : Image.network(
+            resolved,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => Container(
+              width: size,
+              height: size,
+              color: const Color(0xFFF3F4F6),
+              alignment: Alignment.center,
+              child: const Icon(Icons.broken_image_outlined, color: AppColors.muted),
+            ),
+          );
+
+    final fullImage = isDataUri
+        ? Image.memory(decodedBytes!, fit: BoxFit.contain)
+        : Image.network(resolved, fit: BoxFit.contain);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: AppText.heading),
+        const SizedBox(height: 8),
+        GestureDetector(
+          onTap: () => _openZoomDialog(context, fullImage),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: thumb,
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Handwritten Order Slip',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                    SizedBox(height: 4),
+                    Text(
+                      'Tap thumbnail to zoom and verify items.',
+                      style: TextStyle(fontSize: 11.5, color: AppColors.muted),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.zoom_in_rounded, color: AppColors.purple),
+            ],
           ),
         ),
       ],

@@ -42,6 +42,8 @@ class _DispatchHistoryScreenState extends State<DispatchHistoryScreen> {
               ? 'Unassigned'
               : repo.salespersonName(order.salespersonId),
           orderStatus: order?.status,
+          orderPhotos: order?.orderPhotos ?? const [],
+          slipImageUrl: dispatch.slipImageUrl ?? order?.slipImageUrl,
         ),
       );
     }
@@ -228,6 +230,8 @@ class _HistoryRow {
     required this.salespersonId,
     required this.salespersonName,
     this.orderStatus,
+    this.orderPhotos = const [],
+    this.slipImageUrl,
   });
   final Dispatch dispatch;
   final String customerName;
@@ -235,6 +239,8 @@ class _HistoryRow {
   final String salespersonId;
   final String salespersonName;
   final OrderStatus? orderStatus;
+  final List<DemoPhoto> orderPhotos;
+  final String? slipImageUrl;
 }
 
 /// Total quantity of a dispatch written with the units its lines actually use.
@@ -373,6 +379,17 @@ class _DispatchCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             PhotoStrip(photos: dispatch.photos, size: 74),
+          ],
+          if (row.orderPhotos.isNotEmpty ||
+              (row.slipImageUrl != null &&
+                  row.slipImageUrl!.isNotEmpty)) ...[
+            const SizedBox(height: 12),
+            SlipPhotoSection(
+              localPhotos: row.orderPhotos,
+              networkUrl: row.slipImageUrl,
+              title: 'Order Slip Photo',
+              size: 74,
+            ),
           ],
         ],
       ),

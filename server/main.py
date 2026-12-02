@@ -3785,13 +3785,16 @@ def get_discount_ledger():
             "vouchers": vouchers
         }
 
+APP_VERSION_CODE = 26
+APP_VERSION_NAME = "1.1.13"
+
 @app.get("/api/v1/app/version")
 def get_app_version():
     return {
-        "version_code": 25,
-        "version_name": "1.1.12",
-        "download_url": "/api/v1/app/latest-apk",
-        "release_notes": "Show server error reasons (e.g. active dispatches) when deleting orders in Mobile APK, plus v1.1.11 performance and persistence fixes.",
+        "version_code": APP_VERSION_CODE,
+        "version_name": APP_VERSION_NAME,
+        "download_url": f"/api/v1/app/latest-apk?v={APP_VERSION_CODE}",
+        "release_notes": "Order slip photo now syncs from APK to backend, shows in Order & Dispatch screens on both APK and Web Panel, and APK downloads use cache-busted versioned filenames.",
         "mandatory": False,
         "published_at": datetime.now().isoformat()
     }
@@ -3820,7 +3823,12 @@ def download_latest_apk():
             return FileResponse(
                 p,
                 media_type="application/vnd.android.package-archive",
-                filename="DuraSmart-latest.apk"
+                filename=f"DuraSmart-v{APP_VERSION_NAME}.apk",
+                headers={
+                    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                    "Pragma": "no-cache",
+                    "Expires": "0",
+                },
             )
 
     raise HTTPException(status_code=404, detail="Release APK not found on server.")
@@ -4293,7 +4301,8 @@ def get_order_dispatch_balance(order_id: str):
         "customerName": order.get("customerName", "Customer"),
         "salespersonName": order.get("salespersonName", ""),
         "state": order.get("state", ""),
-        "slipImageData": order.get("slipImageData"),
+        "slipImageUrl": order.get("slipImageUrl") or order.get("slipImageData"),
+        "slipImageData": order.get("slipImageData") or order.get("slipImageUrl"),
         "lines": lines
     }
 
@@ -4642,6 +4651,16 @@ def adjust_salesperson_dispatch_target(salesperson_name: str | None, party_name:
                 emp["dispatchedQty"] = f"{e_disp:.3f}"
                 emp["remainingTargetQty"] = f"{e_rem:.3f}"
 
+def _enrich_dispatch_slip(d: dict[str, Any]) -> dict[str, Any]:
+    slip = d.get("slipImageUrl") or d.get("slipImageData")
+    if not slip and d.get("orderId"):
+        ord_obj = next((o for o in STATE.get("orders", []) if o.get("id") == d.get("orderId")), None)
+        if ord_obj:
+            slip = ord_obj.get("slipImageUrl") or ord_obj.get("slipImageData")
+    if slip:
+        return {**d, "slipImageUrl": slip, "slipImageData": slip}
+    return d
+
 @app.get("/api/v1/dispatches")
 def get_dispatches(
     orderId: str | None = None,
@@ -4699,7 +4718,7 @@ def get_dispatches(
     end = start + pageSize
 
     return {
-        "items": items[start:end],
+        "items": [_enrich_dispatch_slip(d) for d in items[start:end]],
         "page": page,
         "pageSize": pageSize,
         "total": total,
@@ -4839,6 +4858,8 @@ def create_dispatch(
         "reviewedAt": None,
         "reviewedBy": None,
         "reviewedByName": None,
+        "slipImageUrl": order.get("slipImageUrl") or order.get("slipImageData"),
+        "slipImageData": order.get("slipImageData") or order.get("slipImageUrl"),
         "lineCount": len(created_lines),
         "lines": created_lines
     }
@@ -5155,7 +5176,7 @@ def get_dispatch_detail(dispatch_id: str):
     dsp = next((d for d in STATE["dispatches"] if d["id"] == dispatch_id), None)
     if not dsp:
         raise HTTPException(status_code=404, detail="Dispatch not found")
-    return dsp
+    return _enrich_dispatch_slip(dsp)
 
 SETTINGS_STORE = {
     "companyName": "Dura Smart Operations Suite",

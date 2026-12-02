@@ -438,11 +438,18 @@ class OrderDetailScreen extends StatelessWidget {
                 ],
               ),
             ),
-          if (order.orderPhotos.isNotEmpty) ...[
+          if (order.orderPhotos.isNotEmpty ||
+              (order.slipImageUrl != null &&
+                  order.slipImageUrl!.isNotEmpty)) ...[
             const SizedBox(height: 14),
-            const SectionHeading(title: 'Order Photos'),
-            const SizedBox(height: 8),
-            WhitePanel(child: PhotoStrip(photos: order.orderPhotos, size: 110)),
+            WhitePanel(
+              child: SlipPhotoSection(
+                localPhotos: order.orderPhotos,
+                networkUrl: order.slipImageUrl,
+                title: 'Order Slip Photo',
+                size: 110,
+              ),
+            ),
           ],
           const SizedBox(height: 16),
           WhatsAppButton(

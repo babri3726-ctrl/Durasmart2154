@@ -10,6 +10,7 @@ import { idempotencyKeyFor, type KeyedSubmission } from '../lib/entryRules';
 import {
   newIdempotencyKey,
   patchDispatch,
+  resolveMediaUrl,
   reviewDispatch,
   setDeliveryStatus,
   voidDispatch,
@@ -96,7 +97,9 @@ function ConsignmentRow({
   const [correctOpen, setCorrectOpen] = useState(false);
   const [voidOpen, setVoidOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [slipOpen, setSlipOpen] = useState(false);
   const [draft, setDraft] = useState<DispatchHeaderDraft>(emptyDraft);
+  const slipSrc = resolveMediaUrl(row.slipImageData ?? row.slipImageUrl);
   const [lineWeights, setLineWeights] = useState<Record<string | number, string>>({});
   const [reason, setReason] = useState('');
   const [voidReason, setVoidReason] = useState('');
@@ -183,6 +186,15 @@ function ConsignmentRow({
             recorded by {row.createdByName ?? 'a login no longer on the staff book'} • source {row.source}
             {row.deliveredAt ? ` • delivered ${row.deliveredAt.slice(0, 10)}` : ''}
           </p>
+          {slipSrc && (
+            <button
+              type="button"
+              onClick={() => setSlipOpen(true)}
+              className="mt-1 inline-flex items-center gap-1 rounded bg-brand-blue/10 px-2 py-0.5 text-[10px] font-bold text-brand-blue hover:bg-brand-blue/20 transition cursor-pointer"
+            >
+              📸 View Order Slip Photo
+            </button>
+          )}
         </div>
         {voided ? (
           <StatusBadge status="cancelled" label="voided" />
@@ -288,6 +300,18 @@ function ConsignmentRow({
           {error}
         </p>
       )}
+
+      <Modal open={slipOpen} onClose={() => setSlipOpen(false)} title={`Order Slip • ${row.orderNumber ?? row.number}`}>
+        {slipSrc && (
+          <div className="mt-2 flex flex-col items-center">
+            <img
+              src={slipSrc}
+              alt="Handwritten order slip"
+              className="max-h-[75vh] w-auto rounded-lg object-contain shadow-md"
+            />
+          </div>
+        )}
+      </Modal>
 
       <Modal open={correctOpen} onClose={() => setCorrectOpen(false)} title={`Correct ${row.number}`}>
         <p className="text-[11px] text-muted">

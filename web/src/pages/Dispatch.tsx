@@ -14,6 +14,7 @@ import {
   listOrders,
   mayRecordDispatch,
   quickDispatchOrder,
+  resolveMediaUrl,
   serverHost,
   type DispatchStatusFilter,
   type ServerOrder,
@@ -208,7 +209,7 @@ export default function Dispatch() {
                         type="button"
                         onClick={() =>
                           setSlipModalImage({
-                            url: o.slipImageData!,
+                            url: resolveMediaUrl(o.slipImageData)!,
                             title: `Handwritten Slip • ${o.customerName}`,
                           })
                         }

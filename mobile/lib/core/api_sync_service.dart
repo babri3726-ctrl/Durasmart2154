@@ -52,6 +52,21 @@ class ApiSyncService {
       userCustomHost ??
       (envBackendUrl.isNotEmpty ? envBackendUrl : null);
 
+  /// Resolves a relative `/api/v1/...` media path against the active backend host.
+  static String? resolveMediaUrl(String? pathOrUrl) {
+    if (pathOrUrl == null) return null;
+    final trimmed = pathOrUrl.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.startsWith('http://') ||
+        trimmed.startsWith('https://') ||
+        trimmed.startsWith('data:')) {
+      return trimmed;
+    }
+    final host = currentHost ?? 'https://durasmart2154.onrender.com';
+    final cleanPath = trimmed.startsWith('/') ? trimmed : '/$trimmed';
+    return '$host$cleanPath';
+  }
+
   /// Discovers which host is currently reachable.
   static Future<String?> resolveWorkingHost() async {
     if (_cachedWorkingHost != null) {

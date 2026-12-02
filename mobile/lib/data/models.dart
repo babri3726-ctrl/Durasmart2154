@@ -236,6 +236,7 @@ class SalesOrder {
     this.notes = '',
     this.status = OrderStatus.pending,
     this.orderPhotos = const [],
+    this.slipImageUrl,
   });
   final String id;
   final String number;
@@ -249,6 +250,7 @@ class SalesOrder {
   final String notes;
   OrderStatus status;
   List<DemoPhoto> orderPhotos;
+  final String? slipImageUrl;
 
   double get total => items.fold(0, (sum, i) => sum + i.lineTotal);
   double get totalQty => items.fold(0, (sum, i) => sum + i.quantity);
@@ -288,6 +290,7 @@ class SalesOrder {
       notes: json['notes']?.toString() ?? '',
       status: status,
       items: items,
+      slipImageUrl: (json['slipImageUrl'] ?? json['slipImageData'])?.toString(),
     );
   }
 }
@@ -324,6 +327,7 @@ class Dispatch {
     this.transportName = '',
     this.notes = '',
     this.photos = const [],
+    this.slipImageUrl,
   });
   final String id;
   final String orderId;
@@ -336,6 +340,7 @@ class Dispatch {
   final String transportName;
   final String notes;
   List<DemoPhoto> photos;
+  final String? slipImageUrl;
 
   double get totalQuantity => lines.fold(0, (sum, l) => sum + l.quantity);
 
@@ -354,6 +359,7 @@ class Dispatch {
       driver: json['driver']?.toString() ?? '',
       transportName: json['transportName']?.toString() ?? '',
       notes: json['notes']?.toString() ?? '',
+      slipImageUrl: (json['slipImageUrl'] ?? json['slipImageData'])?.toString(),
     );
   }
 }

@@ -21,6 +21,7 @@ import {
   getDispatchBalance,
   mayRecordDispatch,
   newIdempotencyKey,
+  resolveMediaUrl,
   serverHost,
   ServerError,
   type ServerDispatchBalance,
@@ -365,7 +366,7 @@ export default function DispatchNew() {
               />
               <div className="flex items-center gap-4 p-2">
                 <img
-                  src={bal.slipImageData}
+                  src={resolveMediaUrl(bal.slipImageData)}
                   alt="Order slip"
                   className="h-28 w-28 object-cover rounded-md border border-line shadow-sm cursor-pointer hover:opacity-90"
                   onClick={() => setShowSlipModal(true)}
@@ -548,7 +549,7 @@ export default function DispatchNew() {
             </div>
             <div className="max-h-[75vh] overflow-auto text-center">
               <img
-                src={bal.slipImageData}
+                src={resolveMediaUrl(bal.slipImageData)}
                 alt="Full order slip"
                 className="mx-auto max-h-[72vh] object-contain rounded border border-line"
               />

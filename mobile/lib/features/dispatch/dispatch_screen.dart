@@ -523,6 +523,17 @@ class _OrderSummaryPanel extends StatelessWidget {
                 ? AppColors.red
                 : AppColors.green,
           ),
+          if (order.orderPhotos.isNotEmpty ||
+              (order.slipImageUrl != null &&
+                  order.slipImageUrl!.isNotEmpty)) ...[
+            const Divider(height: 24),
+            SlipPhotoSection(
+              localPhotos: order.orderPhotos,
+              networkUrl: order.slipImageUrl,
+              title: 'Order Slip Photo',
+              size: 96,
+            ),
+          ],
           const Divider(height: 24),
           const Text('Items & dispatch progress', style: AppText.heading),
           const SizedBox(height: 8),

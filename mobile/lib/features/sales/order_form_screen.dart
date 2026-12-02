@@ -480,6 +480,7 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
         expectedDispatchDate: _expectedDispatch,
         paymentTerms: _paymentTerms,
         notes: _notes.text.trim(),
+        photos: _photos,
       );
       showDemoSnack(
         context,
@@ -513,6 +514,7 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
         expectedDispatchDate: _expectedDispatch,
         paymentTerms: _paymentTerms,
         notes: _notes.text.trim(),
+        photos: _photos,
       );
       showDemoSnack(
         context,

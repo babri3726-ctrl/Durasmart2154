@@ -15,22 +15,26 @@ export default function Login() {
   const [show, setShow] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [apkMeta, setApkMeta] = useState<{ versionName: string; downloadUrl: string } | null>(null);
+  const [apkMeta, setApkMeta] = useState<{ versionName: string; versionCode: number; downloadUrl: string } | null>(null);
   const navigate = useNavigate();
 
   useEffect(() => {
     let active = true;
     const base = API_BASE_URL || '';
-    fetch(`${base}/api/v1/app/version`)
+    fetch(`${base}/api/v1/app/version?t=${Date.now()}`, { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data) return;
+        const versionCode = typeof data.version_code === 'number' ? data.version_code : 26;
+        const versionName = typeof data.version_name === 'string' ? data.version_name : '1.1.13';
         const rawUrl = typeof data.download_url === 'string' && data.download_url
           ? data.download_url
-          : '/api/v1/app/latest-apk';
-        const resolvedUrl = rawUrl.startsWith('http') ? rawUrl : `${base}${rawUrl}`;
+          : `/api/v1/app/latest-apk?v=${versionCode}`;
+        const urlWithVersion = rawUrl.includes('?') ? rawUrl : `${rawUrl}?v=${versionCode}`;
+        const resolvedUrl = urlWithVersion.startsWith('http') ? urlWithVersion : `${base}${urlWithVersion}`;
         setApkMeta({
-          versionName: typeof data.version_name === 'string' ? data.version_name : '1.1.10',
+          versionName,
+          versionCode,
           downloadUrl: resolvedUrl,
         });
       })
@@ -42,7 +46,8 @@ export default function Login() {
     };
   }, []);
 
-  const apkDownloadHref = apkMeta?.downloadUrl ?? `${API_BASE_URL || ''}/api/v1/app/latest-apk`;
+  const apkVersionName = apkMeta?.versionName ?? '1.1.13';
+  const apkDownloadHref = apkMeta?.downloadUrl ?? `${API_BASE_URL || ''}/api/v1/app/latest-apk?v=26`;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -254,7 +259,7 @@ export default function Login() {
               <div className="flex items-center gap-2">
                 <p className="text-[13px] font-bold text-slate-900 truncate">DuraSmart Android App</p>
                 <span className="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200/70">
-                  v{apkMeta?.versionName ?? '1.1.10'}
+                  v{apkVersionName}
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 truncate">
@@ -264,7 +269,7 @@ export default function Login() {
           </div>
           <a
             href={apkDownloadHref}
-            download="DuraSmart-latest.apk"
+            download={`DuraSmart-v${apkVersionName}.apk`}
             className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-[12px] font-bold text-white shadow-sm hover:bg-indigo-600 active:scale-[0.98] transition-all"
           >
             <Download size={14} />

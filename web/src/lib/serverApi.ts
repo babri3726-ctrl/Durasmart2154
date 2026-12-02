@@ -48,6 +48,15 @@ export function serverHost(): string {
   }
 }
 
+export function resolveMediaUrl(pathOrData?: string | null): string | undefined {
+  if (!pathOrData) return undefined;
+  if (pathOrData.startsWith('data:') || pathOrData.startsWith('http://') || pathOrData.startsWith('https://')) {
+    return pathOrData;
+  }
+  const clean = pathOrData.startsWith('/') ? pathOrData : `/${pathOrData}`;
+  return API_BASE_URL ? `${API_BASE_URL}${clean}` : clean;
+}
+
 import {
   readStockPreviewPayload,
   type ServerReconciliation,
@@ -1146,6 +1155,8 @@ export interface ServerDispatch {
   reviewedAt: string | null;
   reviewedBy: string | null;
   reviewedByName: string | null;
+  slipImageUrl?: string | null;
+  slipImageData?: string | null;
   lineCount: number;
 }
 
