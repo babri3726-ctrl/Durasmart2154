@@ -354,6 +354,12 @@ except Exception as e:
 # Hydrate SQLite Persistent Database
 try:
     db.init_db(STATE)
+    try:
+        _ob_restore = db.restore_missing_opening_balances()
+        if _ob_restore.get("restoredCount"):
+            print(f"Restored {_ob_restore['restoredCount']} missing/zero opening balances on startup.")
+    except Exception as _ob_err:
+        print(f"Warning: opening balance restore check failed: {_ob_err}")
     _persisted = db.load_all_persisted_state()
     if _persisted.get("orders"):
         STATE["orders"] = _persisted["orders"]
@@ -2957,6 +2963,16 @@ async def import_opening_balance_endpoint(request: Request, fileName: str | None
         "message": f"Successfully updated opening balances for {res['updatedCount']} accounts ({res['createdPartyCount']} new parties created).",
         "details": res
     }
+
+@app.post("/api/v1/imports/excel/restore-opening-balances")
+def restore_opening_balances_endpoint():
+    """Non-destructively restores any missing or zeroed opening balances from ground-truth workbooks."""
+    res = db.restore_missing_opening_balances()
+    persisted = db.load_all_persisted_state()
+    for k in ["debtors", "customers", "opening_balances"]:
+        if k in persisted:
+            STATE[k] = persisted[k]
+    return {"status": "success", "details": res}
 
 @app.post("/api/v1/accounting/resubmit-and-reconcile")
 def resubmit_and_reconcile_endpoint():

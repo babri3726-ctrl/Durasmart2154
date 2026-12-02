@@ -1362,7 +1362,7 @@ def parse_debtor_balance_workbook(
             if "closing balance" in val or val == "closing":
                 sub_val1 = str(ws.cell(r + 1, c).value or "").strip().lower()
                 sub_val2 = str(ws.cell(r + 1, c + 1).value or "").strip().lower()
-                if "debit" in sub_val1 or "credit" in sub_val2 or "dr" in sub_val1 or "cr" in sub_val2:
+                if "debit" in sub_val1 or "credit" in sub_val2 or sub_val1 in ("dr", "dr.") or sub_val2 in ("cr", "cr."):
                     cl_dr_col, cl_cr_col = c, c + 1
                     layout = "split_dr_cr"
                     start_row = max(start_row, r + 2)
@@ -1374,7 +1374,7 @@ def parse_debtor_balance_workbook(
             elif "opening balance" in val or val == "opening":
                 sub_val1 = str(ws.cell(r + 1, c).value or "").strip().lower()
                 sub_val2 = str(ws.cell(r + 1, c + 1).value or "").strip().lower()
-                if "debit" in sub_val1 or "credit" in sub_val2 or "dr" in sub_val1 or "cr" in sub_val2:
+                if "debit" in sub_val1 or "credit" in sub_val2 or sub_val1 in ("dr", "dr.") or sub_val2 in ("cr", "cr."):
                     op_dr_col, op_cr_col = c, c + 1
                     start_row = max(start_row, r + 2)
                 else:
@@ -1428,20 +1428,30 @@ def parse_debtor_balance_workbook(
         pname = clean_party_name(s)
 
         if layout == "split_dr_cr":
-            op_dr = to_float(ws.cell(r, op_dr_col).value) if op_dr_col else 0.0
-            op_cr = to_float(ws.cell(r, op_cr_col).value) if op_cr_col else 0.0
+            op_dr_raw = ws.cell(r, op_dr_col).value if op_dr_col else None
+            op_cr_raw = ws.cell(r, op_cr_col).value if op_cr_col else None
+            has_op_val = (op_dr_col is not None or op_cr_col is not None) and (
+                (op_dr_raw is not None and str(op_dr_raw).strip() != "")
+                or (op_cr_raw is not None and str(op_cr_raw).strip() != "")
+            )
+            op_dr = to_float(op_dr_raw) if op_dr_col else 0.0
+            op_cr = to_float(op_cr_raw) if op_cr_col else 0.0
             cl_dr = to_float(ws.cell(r, cl_dr_col).value) if cl_dr_col else 0.0
             cl_cr = to_float(ws.cell(r, cl_cr_col).value) if cl_cr_col else 0.0
 
             net_op = op_dr - op_cr
             net_cl = cl_dr - cl_cr
-            op_paise = int(round(net_op * 100))
+            op_paise = int(round(net_op * 100)) if has_op_val else None
             cl_paise = int(round(net_cl * 100))
             cl_dir = 'credit' if net_cl < 0 else 'debit'
             dr_paise = int(round(cl_dr * 100)) if cl_dr > 0 else 0
             cr_paise = int(round(cl_cr * 100)) if cl_cr > 0 else 0
         else:
-            op_paise, op_dir = _parse_amt(ws.cell(r, op_dr_col).value) if op_dr_col else (0, 'debit')
+            op_raw = ws.cell(r, op_dr_col).value if op_dr_col else None
+            if op_dr_col is not None and op_raw is not None and str(op_raw).strip() != "":
+                op_paise, op_dir = _parse_amt(op_raw)
+            else:
+                op_paise, op_dir = None, 'debit'
             cl_paise, cl_dir = _parse_amt(ws.cell(r, cl_dr_col).value) if cl_dr_col else (0, 'debit')
             dr_paise = cl_paise if cl_paise > 0 else 0
             cr_paise = abs(cl_paise) if cl_paise < 0 else 0

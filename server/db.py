@@ -716,8 +716,16 @@ def upsert_master_balance(
             reconciliation_status, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(party_name) DO UPDATE SET
-            opening_balance_dr_paise = excluded.opening_balance_dr_paise,
-            opening_balance_cr_paise = excluded.opening_balance_cr_paise,
+            opening_balance_dr_paise = CASE
+                WHEN excluded.opening_balance_dr_paise != 0 OR excluded.opening_balance_cr_paise != 0
+                THEN excluded.opening_balance_dr_paise
+                ELSE Master_Balances.opening_balance_dr_paise
+            END,
+            opening_balance_cr_paise = CASE
+                WHEN excluded.opening_balance_dr_paise != 0 OR excluded.opening_balance_cr_paise != 0
+                THEN excluded.opening_balance_cr_paise
+                ELSE Master_Balances.opening_balance_cr_paise
+            END,
             tally_closing_balance_paise = excluded.tally_closing_balance_paise,
             reconciliation_status = excluded.reconciliation_status,
             party_type = COALESCE(excluded.party_type, Master_Balances.party_type),
@@ -932,7 +940,23 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                 t_op = bm.get("openingPaise")
 
                 # 1. Update/sync opening balance from Trial Balance / Debtor Balance ground truth
-                if t_op is not None:
+                # Never overwrite an existing non-zero opening balance with None or 0.
+                cur.execute(
+                    """
+                    SELECT amount_paise, direction 
+                    FROM opening_balances 
+                    WHERE customer_id = ? 
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (cid,)
+                )
+                ob_row = cur.fetchone()
+                if ob_row:
+                    existing_ob = ob_row[0] if (ob_row[1] or "debit").lower() in ("debit", "owes") else -ob_row[0]
+                else:
+                    existing_ob = 0
+
+                if t_op is not None and (t_op != 0 or existing_ob == 0):
                     cur.execute(
                         "DELETE FROM opening_balances WHERE customer_id = ?",
                         (cid,)
@@ -946,20 +970,7 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                     )
                     eff_ob = t_op
                 else:
-                    cur.execute(
-                        """
-                        SELECT amount_paise, direction 
-                        FROM opening_balances 
-                        WHERE customer_id = ? 
-                        ORDER BY id DESC LIMIT 1
-                        """,
-                        (cid,)
-                    )
-                    ob_row = cur.fetchone()
-                    if ob_row:
-                        eff_ob = ob_row[0] if (ob_row[1] or "debit").lower() in ("debit", "owes") else -ob_row[0]
-                    else:
-                        eff_ob = 0
+                    eff_ob = existing_ob
 
                 # 2. Get vouchers and payments
                 cur.execute(
@@ -1006,7 +1017,7 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                         has_authoritative_ledger = ?,
                         updated_at = ?
                     WHERE id = ?
-                """, (final_bal_paise, t_cl, t_op if t_op is not None else eff_ob, status, diff_paise, final_auth, now_iso, cid))
+                """, (final_bal_paise, t_cl, t_op if (t_op is not None and t_op != 0) else eff_ob, status, diff_paise, final_auth, now_iso, cid))
             else:
                 status = "unbenchmarked"
                 cur.execute("""
@@ -1047,13 +1058,14 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                     inserted_count += 1
                     exact_count += 1
                 else:
+                    eff_t_op = t_op if (t_op is not None and t_op != 0) else None
                     cur.execute("""
                         UPDATE parties
                         SET tally_closing_paise = ?,
                             tally_opening_paise = COALESCE(?, tally_opening_paise),
                             updated_at = ?
                         WHERE id = ?
-                    """, (t_cl, t_op, now_iso, existing_p[0]))
+                    """, (t_cl, eff_t_op, now_iso, existing_p[0]))
                     exact_count += 1
 
         # Synchronize Master_Balances table with Sundry Debtors closing benchmarks
@@ -1084,6 +1096,120 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
         "totalVerified": exact_count,
         "newPartiesInserted": inserted_count,
     }
+
+
+def restore_missing_opening_balances() -> dict[str, Any]:
+    """
+    Non-destructively restores opening balances for parties whose opening_balances row
+    is missing or 0, using on-disk ground-truth workbooks (debtor balance.xlsx,
+    trial balance.xlsx, opening.xlsx). Never overwrites existing non-zero opening balances.
+    """
+    from .voucher_parser import (
+        parse_debtor_balance_workbook,
+        parse_opening_balance_workbook,
+        clean_party_name,
+    )
+
+    def _norm(s: str) -> str:
+        return re.sub(r'[^a-z0-9]', '', clean_party_name(s or '').lower())
+
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # Collect non-zero opening balances keyed by normalized name: (signed_paise, source_label)
+    ob_by_clean: dict[str, tuple[int, str]] = {}
+    ob_by_norm: dict[str, tuple[int, str]] = {}
+
+    def _record(name: str, signed_paise: int, src: str) -> None:
+        if not name or not signed_paise:
+            return
+        k_clean = clean_party_name(name).lower().strip()
+        k_norm = _norm(name)
+        if k_clean and k_clean not in ob_by_clean:
+            ob_by_clean[k_clean] = (signed_paise, src)
+        if k_norm and k_norm not in ob_by_norm:
+            ob_by_norm[k_norm] = (signed_paise, src)
+
+    # 1. Check debtor balance.xlsx (has Sundry Debtors Opening Balance column)
+    for rel in [
+        os.path.join(base_dir, "data", "debtor balance.xlsx"),
+        os.path.join(base_dir, "data", "imports", "debtor balance.xlsx"),
+        os.path.join(base_dir, "data", "imports", "sundry debtor.xlsx"),
+    ]:
+        if os.path.exists(rel):
+            try:
+                parsed = parse_debtor_balance_workbook(rel)
+                for bm in parsed.get("benchmarks", []):
+                    t_op = bm.get("openingPaise")
+                    if t_op:
+                        _record(bm.get("rawName") or bm.get("partyName") or "", int(t_op), f"Restored: {os.path.basename(rel)}")
+            except Exception as e:
+                logger.warning(f"restore_missing_opening_balances skipped {rel}: {e}")
+
+    # 2. Check trial balance / opening workbooks
+    for rel in [
+        os.path.join(base_dir, "data", "trial balance.xlsx"),
+        os.path.join(base_dir, "data", "imports", "trial balance.xlsx"),
+        os.path.join(base_dir, "data", "imports", "opening.xlsx"),
+        os.path.join(base_dir, "data", "imports", "op.xlsx"),
+    ]:
+        if os.path.exists(rel):
+            try:
+                parsed = parse_opening_balance_workbook(rel)
+                for entry in parsed.get("entries", []):
+                    amt = int(entry.get("amountPaise") or 0)
+                    if not amt:
+                        continue
+                    direction = (entry.get("direction") or "debit").lower()
+                    signed = amt if direction in ("dr", "debit", "owes") else -amt
+                    _record(entry.get("name") or "", signed, f"Restored: {os.path.basename(rel)}")
+            except Exception as e:
+                logger.warning(f"restore_missing_opening_balances skipped {rel}: {e}")
+
+    if not ob_by_clean and not ob_by_norm:
+        return {"status": "no_sources", "restoredCount": 0}
+
+    now_iso = datetime.now().isoformat()
+    restored_count = 0
+
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT id, name FROM parties")
+        parties = cur.fetchall()
+
+        for cid, cname in parties:
+            cur.execute(
+                "SELECT amount_paise, direction FROM opening_balances WHERE customer_id = ? ORDER BY id DESC LIMIT 1",
+                (cid,),
+            )
+            ob_row = cur.fetchone()
+            if ob_row and (ob_row[0] or 0) != 0:
+                continue  # Already has a non-zero opening balance
+
+            k_clean = clean_party_name(cname or "").lower().strip()
+            k_norm = _norm(cname or "")
+            found = ob_by_clean.get(k_clean) or ob_by_norm.get(k_norm)
+            if not found:
+                continue
+
+            signed_paise, src_label = found
+            direction = "debit" if signed_paise >= 0 else "credit"
+            cur.execute("DELETE FROM opening_balances WHERE customer_id = ?", (cid,))
+            cur.execute(
+                """
+                INSERT INTO opening_balances (customer_id, as_of, amount_paise, direction, source, created_at)
+                VALUES (?, '2026-04-01', ?, ?, ?, ?)
+                """,
+                (cid, abs(signed_paise), direction, src_label, now_iso),
+            )
+            cur.execute(
+                "UPDATE parties SET tally_opening_paise = ?, updated_at = ? WHERE id = ?",
+                (signed_paise, now_iso, cid),
+            )
+            recompute_party_balance(cid, conn)
+            restored_count += 1
+
+        conn.commit()
+
+    return {"status": "success", "restoredCount": restored_count}
 
 
 def sync_opening_balances_from_trial_balance(filepath: str | None = None, conn = None) -> dict[str, Any]:
@@ -2479,6 +2605,15 @@ def import_opening_balances(filepath: str, as_of: str = "") -> dict[str, Any]:
 
             ob_paise = e["amountPaise"]
             direction = e["direction"]
+
+            if ob_paise == 0:
+                cur.execute(
+                    "SELECT amount_paise FROM opening_balances WHERE customer_id = ? ORDER BY id DESC LIMIT 1",
+                    (party_id,)
+                )
+                prev_ob = cur.fetchone()
+                if prev_ob and (prev_ob[0] or 0) != 0:
+                    continue
 
             cur.execute(
                 "DELETE FROM opening_balances WHERE customer_id = ?",
