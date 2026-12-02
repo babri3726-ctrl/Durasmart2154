@@ -47,21 +47,30 @@ app = FastAPI(title="Operations API", version="1.0.0")
 
 def ensure_latest_stock_snapshot(force: bool = False) -> dict | None:
     stock_path = get_default_stock_path()
-    if not os.path.exists(stock_path):
-        return STATE.get("latest_snapshot")
-
+    has_file = os.path.exists(stock_path)
     try:
-        mtime = os.path.getmtime(stock_path)
+        mtime = os.path.getmtime(stock_path) if has_file else 0.0
     except OSError:
         mtime = 0.0
 
     cur_snap = STATE.get("latest_snapshot")
-    should_refresh = force or (cur_snap is None) or (STATE.get("stock_file_mtime") != mtime)
+    if not force and cur_snap is None:
+        db_snap, db_mtime = db.load_latest_stock_snapshot()
+        if db_snap is not None:
+            STATE["latest_snapshot"] = db_snap
+            STATE["stock_file_mtime"] = db_mtime
+            cur_snap = db_snap
+
+    if not has_file:
+        return cur_snap
+
+    should_refresh = force or (cur_snap is None) or (mtime > float(STATE.get("stock_file_mtime") or 0.0))
     if should_refresh:
         try:
             snap = extract_3sheet_stock(stock_path)
             STATE["latest_snapshot"] = snap
             STATE["stock_file_mtime"] = mtime
+            db.save_stock_snapshot(snap, mtime)
             return snap
         except Exception as e:
             if cur_snap:
@@ -346,6 +355,8 @@ try:
         STATE["stock_movements"] = _persisted["stock_movements"]
     if _persisted.get("debtors"):
         STATE["debtors"] = _persisted["debtors"]
+
+    ensure_latest_stock_snapshot()
 
     # Link salesperson and station info from targets without touching financial balances
     if STATE.get("hrpb_snapshot") and STATE["hrpb_snapshot"].get("dealers_master"):
@@ -5954,8 +5965,10 @@ async def upload_excel_file(file: UploadFile = File(...)):
             if target_path != default_stock:
                 shutil.copyfile(target_path, default_stock)
             snap = extract_3sheet_stock(default_stock)
+            mtime = os.path.getmtime(default_stock)
             STATE["latest_snapshot"] = snap
-            STATE["stock_file_mtime"] = os.path.getmtime(default_stock)
+            STATE["stock_file_mtime"] = mtime
+            db.save_stock_snapshot(snap, mtime)
             result["type"] = "stock"
             result["items_parsed"] = snap["summary"]["metal_items_count"] + snap["summary"]["upvc_matrix_count"]
         elif is_hrpb_file:
@@ -6676,7 +6689,10 @@ async def apply_uploaded_stock_bytes(request: Request, fileName: str | None = "1
         f.write(body)
 
     snap = extract_3sheet_stock(target_path)
+    mtime = os.path.getmtime(target_path)
     STATE["latest_snapshot"] = snap
+    STATE["stock_file_mtime"] = mtime
+    db.save_stock_snapshot(snap, mtime)
     total_items = snap["summary"]["metal_items_count"] + snap["summary"]["upvc_matrix_count"]
 
     batch = {

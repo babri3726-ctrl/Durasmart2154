@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import logging
 import os
 import re
@@ -207,6 +208,13 @@ def init_db(seed_state: dict[str, Any] | None = None):
             status TEXT NOT NULL DEFAULT 'active',
             created_by TEXT NOT NULL DEFAULT 'USR-OWNER',
             created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS stock_snapshots (
+            id TEXT PRIMARY KEY,
+            snapshot_json TEXT NOT NULL,
+            file_mtime REAL DEFAULT 0,
+            updated_at TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS users (
@@ -3571,6 +3579,41 @@ def get_due_alarm_tasks(employee_id: str | None = None) -> list[dict[str, Any]]:
 def seed_default_tasks() -> int:
     """No dummy tasks seeded; tasks are created exclusively by the owner/dispatch."""
     return 0
+
+
+def save_stock_snapshot(snapshot: dict[str, Any], file_mtime: float = 0.0) -> None:
+    """Persists the latest parsed 3-sheet stock snapshot in SQLite so restarts never reset stock."""
+    if not snapshot:
+        return
+    now = datetime.now().isoformat()
+    payload = json.dumps(snapshot)
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO stock_snapshots (id, snapshot_json, file_mtime, updated_at)
+            VALUES ('latest', ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                snapshot_json = excluded.snapshot_json,
+                file_mtime = excluded.file_mtime,
+                updated_at = excluded.updated_at
+            """,
+            (payload, float(file_mtime or 0.0), now),
+        )
+        conn.commit()
+
+
+def load_latest_stock_snapshot() -> tuple[dict[str, Any] | None, float]:
+    """Loads the persisted 3-sheet stock snapshot from SQLite if present."""
+    try:
+        with get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT snapshot_json, file_mtime FROM stock_snapshots WHERE id = 'latest'")
+            row = cur.fetchone()
+            if row and row[0]:
+                return json.loads(row[0]), float(row[1] or 0.0)
+    except Exception as e:
+        logger.warning(f"Failed to load persisted stock snapshot: {e}")
+    return None, 0.0
 
 # Ensure schema tables exist and real users are seeded
 try:
