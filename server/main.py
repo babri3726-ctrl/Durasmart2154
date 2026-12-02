@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from server import db
+from server import pg_sync
 
 from .hr_pb_parser import DEFAULT_HRPB_PATH, extract_hr_pb_targets, get_default_hrpb_path
 from .stock_parser import DEFAULT_ONEDRIVE_PATH, extract_3sheet_stock, get_file_sha256, get_default_stock_path
@@ -194,7 +195,17 @@ async def add_cache_control_headers(request: Request, call_next):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and response.status_code < 400:
+            pg_sync.schedule_sync(db.DB_PATH)
     return response
+
+@app.get("/api/v1/system/db-sync-status")
+def get_db_sync_status():
+    return pg_sync.get_status()
+
+@app.post("/api/v1/system/db-sync-now")
+def trigger_db_sync_now():
+    return pg_sync.sync_to_postgres(db.DB_PATH)
 
 @app.get("/health")
 def health_check():
@@ -351,9 +362,12 @@ try:
 except Exception as e:
     print(f"Warning: Failed to load sales targets from Book1: {e}")
 
-# Hydrate SQLite Persistent Database
+# Hydrate SQLite Persistent Database (restore from Supabase Postgres first if configured)
 try:
+    _pg_restore = pg_sync.restore_from_postgres(db.DB_PATH)
     db.init_db(STATE)
+    if pg_sync.is_configured() and _pg_restore.get("status") == "empty":
+        pg_sync.sync_to_postgres(db.DB_PATH)
     try:
         _ob_restore = db.restore_missing_opening_balances()
         if _ob_restore.get("restoredCount"):
