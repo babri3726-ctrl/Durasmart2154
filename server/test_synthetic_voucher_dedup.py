@@ -101,3 +101,50 @@ def test_deduplicate_synthetic_vouchers_removes_existing_db_duplicates(tmp_path,
         ).fetchone()
         assert bal[0] == 8000000
         assert bal[1] == "verified"
+
+
+def test_delete_voucher_is_permanent_across_restart_and_reupload(tmp_path, monkeypatch):
+    tmp_db = str(tmp_path / "test_delete_perm.db")
+    monkeypatch.setattr(db, "DB_PATH", tmp_db)
+    db.init_db()
+
+    with db.get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO parties (id, name, state, city, balance_paise, party_type, tally_closing_paise, created_at, updated_at)
+            VALUES ('DEBTOR-TALLY-PANIPATP-53B6', 'Panipat Pawan Ji 1.4.24', 'Haryana', 'Panipat', 7000000, 'customer', 0, '2026-04-01', '2026-04-01')
+            """
+        )
+        conn.commit()
+
+    voucher_payload = {
+        "id": "VCH-9c18e17c474dee35",
+        "voucherNo": "2322",
+        "voucherType": "Payment",
+        "voucherDate": "2026-11-27",
+        "partyName": "Panipat Pawan Ji 1.4.24",
+        "partyId": "DEBTOR-TALLY-PANIPATP-53B6",
+        "debitPaise": 7000000,
+        "creditPaise": 0,
+        "bookSource": "Day Book",
+    }
+    db.save_vouchers_batch([voucher_payload])
+
+    # Delete permanently
+    assert db.delete_voucher("VCH-9c18e17c474dee35") is True
+
+    # Simulate server restart + re-upload of the same Day Book row
+    db.init_db()
+    db.deduplicate_synthetic_vouchers()
+    reupload = db.save_vouchers_batch([voucher_payload])
+    assert reupload["insertedCount"] == 0
+
+    with db.get_connection() as conn:
+        cnt = conn.execute(
+            "SELECT COUNT(*) FROM vouchers WHERE party_id = 'DEBTOR-TALLY-PANIPATP-53B6' AND voucher_no = '2322'"
+        ).fetchone()[0]
+        assert cnt == 0
+        bal = conn.execute(
+            "SELECT balance_paise FROM parties WHERE id = 'DEBTOR-TALLY-PANIPATP-53B6'"
+        ).fetchone()[0]
+        assert bal == 0

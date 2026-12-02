@@ -174,6 +174,17 @@ def init_db(seed_state: dict[str, Any] | None = None):
         ON Ledger_Transactions (party_id, voucher_date, voucher_type, debit_paise, credit_paise)
         WHERE voucher_no IS NULL OR voucher_no = '';
 
+        CREATE TABLE IF NOT EXISTS deleted_vouchers (
+            id TEXT PRIMARY KEY,
+            party_id TEXT NOT NULL,
+            voucher_no TEXT DEFAULT '',
+            voucher_type TEXT NOT NULL,
+            voucher_date TEXT NOT NULL,
+            debit_paise INTEGER NOT NULL DEFAULT 0,
+            credit_paise INTEGER NOT NULL DEFAULT 0,
+            deleted_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS stock_movements (
             id TEXT PRIMARY KEY,
             product_id TEXT NOT NULL,
@@ -2098,9 +2109,19 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
             if not clean_db_vno:
                 existing_blank_rows[no_vno_sig].append(v_id_val)
 
+        # Load deleted voucher tombstones so explicitly deleted entries never return on Excel re-upload
+        cur.execute("SELECT id, party_id, LOWER(TRIM(voucher_no)), LOWER(TRIM(voucher_type)), voucher_date, debit_paise, credit_paise FROM deleted_vouchers")
+        deleted_ids = set()
+        deleted_signatures = set()
+        for d_id, d_pid, d_vno, d_vtype, d_vdate, d_dr, d_cr in cur.fetchall():
+            deleted_ids.add(d_id)
+            clean_d_vno = re.sub(r'\(optional\)', '', d_vno or '', flags=re.IGNORECASE).strip().lower()
+            clean_d_vno = "" if (not clean_d_vno or clean_d_vno.startswith(("db-", "jv-", "bnk-", "vch-", "row-"))) else clean_d_vno
+            deleted_signatures.add((d_pid, clean_d_vno, d_vtype, d_vdate, d_dr, d_cr))
+
         for v in vouchers:
             v_id = v["id"]
-            if v_id in existing_v_ids:
+            if v_id in existing_v_ids or v_id in deleted_ids:
                 skipped += 1
                 continue
 
@@ -2126,7 +2147,7 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
             # Rule 2: If an entry already exists in the panel database (same party, voucher_no, voucher_type, date, amounts), DO NOT write again
             sig = (party_id, clean_vno_sig, vch_type.lower(), vch_date, dr_paise, cr_paise)
             no_vno_sig = (party_id, vch_type.lower(), vch_date, dr_paise, cr_paise)
-            if sig in existing_signatures:
+            if sig in existing_signatures or sig in deleted_signatures:
                 skipped += 1
                 continue
             if not clean_vno_sig and no_vno_sig in existing_all_no_vno:
@@ -2434,14 +2455,34 @@ def update_voucher(voucher_id: str, updates: dict[str, Any]) -> dict[str, Any] |
         return dict(updated) if updated else None
 
 def delete_voucher(voucher_id: str) -> bool:
-    """Deletes a voucher and recomputes party balance."""
+    """Deletes a voucher permanently (recording a tombstone so Excel re-uploads won't restore it) and recomputes party balance."""
     with get_connection() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT party_id FROM vouchers WHERE id = ?", (voucher_id,))
+        cur.execute(
+            "SELECT id, party_id, voucher_no, voucher_type, voucher_date, debit_paise, credit_paise FROM vouchers WHERE id = ?",
+            (voucher_id,),
+        )
         row = cur.fetchone()
         if not row:
             return False
         party_id = row["party_id"]
+        cur.execute(
+            """
+            INSERT OR REPLACE INTO deleted_vouchers
+            (id, party_id, voucher_no, voucher_type, voucher_date, debit_paise, credit_paise, deleted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["id"],
+                party_id,
+                row["voucher_no"] or "",
+                row["voucher_type"] or "",
+                row["voucher_date"] or "",
+                row["debit_paise"] or 0,
+                row["credit_paise"] or 0,
+                datetime.now().isoformat(),
+            ),
+        )
         cur.execute("DELETE FROM vouchers WHERE id = ?", (voucher_id,))
         recompute_party_balance(party_id, conn)
         conn.commit()
