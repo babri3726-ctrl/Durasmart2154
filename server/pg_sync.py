@@ -31,6 +31,11 @@ _LAST_RESTORE_AT: str | None = None
 
 def get_database_url() -> str:
     url = (os.environ.get("DATABASE_URL") or os.environ.get("SUPABASE_DB_URL") or "").strip()
+    if not url:
+        for k, v in os.environ.items():
+            if k.strip().upper() in ("DATABASE_URL", "SUPABASE_DB_URL") and (v or "").strip():
+                url = v.strip()
+                break
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://") :]
     return url
@@ -197,6 +202,7 @@ def schedule_sync(db_path: str, delay_seconds: float = 1.5) -> None:
 def get_status() -> dict[str, Any]:
     return {
         "configured": is_configured(),
+        "envKeysMatched": [k for k in os.environ if "DATABASE" in k.upper() or "SUPABASE" in k.upper()],
         "lastSyncAt": _LAST_SYNC_AT,
         "lastRestoreAt": _LAST_RESTORE_AT,
         "lastError": _LAST_SYNC_ERROR,
