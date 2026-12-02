@@ -452,12 +452,18 @@ def parse_accounting_workbook(
     seen_ledger_counts: dict[tuple, int] = {}
 
     for r in range(header_row_idx + 1, ws.max_row + 1):
+        p_col = col_map["particulars"]
+        raw_part_peek = str(ws.cell(r, p_col).value or "").strip().lower()
+        next_part_peek = str(ws.cell(r, p_col + 1).value or "").strip().lower() if p_col + 1 <= ws.max_column else ""
+        if is_customer_ledger and ("closing balance" in raw_part_peek or "closing balance" in next_part_peek):
+            break
+
         date_cell = ws.cell(r, col_map["date"]).value
         if date_cell is None:
             continue
 
         date_str_raw = str(date_cell).strip().lower()
-        if date_str_raw.startswith(("total", "amount", "date", "grand total")):
+        if date_str_raw.startswith(("total", "amount", "date", "grand total", "#")):
             continue
 
         # Stop parsing if a secondary concatenated book header is encountered (e.g. DAYBOOK duplicated block)

@@ -1347,6 +1347,11 @@ def apply_single_party_ledger(party_id: str, filepath_or_bytes: str | bytes, fil
                 if existing_all_no_vno[no_vno_sig] > 0:
                     existing_all_no_vno[no_vno_sig] -= 1
                 matched = True
+            elif clean_vno_sig and not any(ch.isdigit() for ch in clean_vno_sig) and existing_all_no_vno[no_vno_sig] > 0:
+                # Individual party ledgers often put payee/narration text (e.g. 'shimpy', 'vinay') in Vch No.
+                # while Day Book stores the numeric Tally voucher number for the exact same transaction.
+                existing_all_no_vno[no_vno_sig] -= 1
+                matched = True
 
             if matched:
                 skipped += 1
@@ -2255,6 +2260,39 @@ def save_vouchers_batch(vouchers: list[dict[str, Any]], file_sha: str = "") -> d
 
 def reconcile_discount_vouchers(vouchers: list[dict[str, Any]], file_sha: str = "") -> dict[str, Any]:
     return save_vouchers_batch(vouchers, file_sha=file_sha)
+
+
+def cleanup_corrupt_ledger_rows() -> dict[str, Any]:
+    """
+    Removes corrupt Excel error rows (e.g. voucher_date='#VALUE!') and out-of-FY rows
+    (< '2026-04-01') that were imported from below a party ledger's Closing Balance row,
+    then recomputes affected party balances.
+    """
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT id, party_id FROM vouchers
+            WHERE voucher_date LIKE '#%' OR voucher_date < '2026-04-01'
+            """
+        )
+        rows = cur.fetchall()
+        if not rows:
+            return {"status": "success", "removedCount": 0, "affectedPartiesCount": 0}
+        ids = [r["id"] for r in rows]
+        parties = {r["party_id"] for r in rows if r["party_id"]}
+        for i in range(0, len(ids), 500):
+            batch = ids[i : i + 500]
+            placeholders = ",".join("?" for _ in batch)
+            cur.execute(f"DELETE FROM vouchers WHERE id IN ({placeholders})", batch)
+        for pid in parties:
+            recompute_party_balance(pid, conn)
+        conn.commit()
+    return {
+        "status": "success",
+        "removedCount": len(ids),
+        "affectedPartiesCount": len(parties),
+    }
 
 
 def deduplicate_synthetic_vouchers() -> dict[str, Any]:

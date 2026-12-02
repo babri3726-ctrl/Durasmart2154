@@ -101,3 +101,55 @@ def test_deduplicate_synthetic_vouchers_removes_existing_db_duplicates(tmp_path,
         ).fetchone()
         assert bal[0] == 8000000
         assert bal[1] == "verified"
+
+
+def test_party_ledger_stops_at_closing_balance_and_skips_excel_errors(tmp_path, monkeypatch):
+    import io
+    import openpyxl
+    from server import voucher_parser
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Dura Ldh -"])
+    ws.append(["Vinay Bti"])
+    ws.append(["Ledger Account"])
+    ws.append(["Date", "Particulars", None, "Vch Type", "Vch No.", "Debit", "Credit"])
+    ws.append(["2026-04-01", "To", "Opening Balance", None, None, 377456, None])
+    ws.append(["2026-11-27", "To", "Hdfc Dura", "Payment", "shimpy", 180000, None])
+    ws.append(["#VALUE!", None, None, None, None, None, 11033081])
+    ws.append([None, "By", "Closing Balance", None, None, None, 557456])
+    ws.append(["2026-01-09", "To", "Hdfc Dura", "Payment", "old fy", 300000, None])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    parsed = voucher_parser.parse_accounting_workbook(buf.getvalue(), filename="PARTY.xlsx")
+    assert len(parsed["vouchers"]) == 1
+    assert parsed["vouchers"][0]["voucherNo"] == "shimpy"
+    assert parsed["vouchers"][0]["debitPaise"] == 18000000
+
+    tmp_db = str(tmp_path / "test_corrupt.db")
+    monkeypatch.setattr(db, "DB_PATH", tmp_db)
+    db.init_db()
+    with db.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO parties (id, name, state, city, balance_paise, party_type, created_at, updated_at) VALUES ('P1', 'Vinay Bti', 'Punjab', 'Bathinda', 0, 'customer', '2026-04-01', '2026-04-01')"
+        )
+        conn.execute(
+            "INSERT INTO vouchers (id, voucher_no, voucher_type, voucher_date, party_name, party_id, debit_paise, credit_paise, book_source, file_sha256, created_at) VALUES ('V-GOOD', '2315', 'Payment', '2026-11-27', 'Vinay Bti', 'P1', 18000000, 0, 'Day Book', 's1', '2026-11-27')"
+        )
+        conn.execute(
+            "INSERT INTO vouchers (id, voucher_no, voucher_type, voucher_date, party_name, party_id, debit_paise, credit_paise, book_source, file_sha256, created_at) VALUES ('V-ERR', '', 'Receipt', '#VALUE!', 'Vinay Bti', 'P1', 0, 1103308100, 'Customer Ledger: Vinay Bti', 's2', '2026-12-02')"
+        )
+        conn.execute(
+            "INSERT INTO vouchers (id, voucher_no, voucher_type, voucher_date, party_name, party_id, debit_paise, credit_paise, book_source, file_sha256, created_at) VALUES ('V-OLD', 'old', 'Payment', '2026-01-09', 'Vinay Bti', 'P1', 30000000, 0, 'Customer Ledger: Vinay Bti', 's2', '2026-12-02')"
+        )
+        conn.commit()
+
+    clean_res = db.cleanup_corrupt_ledger_rows()
+    assert clean_res["removedCount"] == 2
+
+    res_apply = db.apply_single_party_ledger("P1", buf.getvalue(), "PARTY.xlsx")
+    assert res_apply["insertedCount"] == 0
+    with db.get_connection() as conn:
+        bal = conn.execute("SELECT balance_paise FROM parties WHERE id='P1'").fetchone()[0]
+        assert bal == 18000000

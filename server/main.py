@@ -375,6 +375,12 @@ try:
     except Exception as _ob_err:
         print(f"Warning: opening balance restore check failed: {_ob_err}")
     try:
+        _corrupt_res = db.cleanup_corrupt_ledger_rows()
+        if _corrupt_res.get("removedCount"):
+            print(f"Cleaned {_corrupt_res['removedCount']} corrupt/pre-FY rows across {_corrupt_res['affectedPartiesCount']} parties on startup.")
+    except Exception as _corrupt_err:
+        print(f"Warning: corrupt ledger cleanup failed: {_corrupt_err}")
+    try:
         _dedup_res = db.deduplicate_synthetic_vouchers()
         if _dedup_res.get("removedCount"):
             print(f"Deduplicated {_dedup_res['removedCount']} synthetic/blank vouchers across {_dedup_res['affectedPartiesCount']} parties on startup.")
