@@ -1778,8 +1778,31 @@ export interface ServerStockSummary {
   stockMovementsCreated: false;
 }
 
+let _stockSummaryCache: { data: ServerStockSummary; ts: number } | null = null;
+let _stockSummaryInFlight: Promise<ServerStockSummary> | null = null;
+let _stockUpvcCache: { data: ServerUpvcStock; ts: number } | null = null;
+let _stockUpvcInFlight: Promise<ServerUpvcStock> | null = null;
+
+export function invalidateStockClientCache(): void {
+  _stockSummaryCache = null;
+  _stockUpvcCache = null;
+}
+
 export function readStockSummary(): Promise<ServerStockSummary> {
-  return send<ServerStockSummary>('/stock/summary');
+  const now = Date.now();
+  if (_stockSummaryCache && now - _stockSummaryCache.ts < 15_000) {
+    return Promise.resolve(_stockSummaryCache.data);
+  }
+  if (_stockSummaryInFlight) return _stockSummaryInFlight;
+  _stockSummaryInFlight = send<ServerStockSummary>('/stock/summary')
+    .then((res) => {
+      _stockSummaryCache = { data: res, ts: Date.now() };
+      return res;
+    })
+    .finally(() => {
+      _stockSummaryInFlight = null;
+    });
+  return _stockSummaryInFlight;
 }
 
 // ── the UPVC floor read (GET /stock/upvc) ────────────────────────────────
@@ -1850,12 +1873,31 @@ export interface UpvcStockParams {
 
 /** `GET /stock/upvc` — pieces and derived footage, filtered and totalled by the server. */
 export function readUpvcStock(params: UpvcStockParams = {}): Promise<ServerUpvcStock> {
+  const isUnfiltered =
+    !params.type && !params.colour && params.lengthFt === undefined && !params.q;
+  if (isUnfiltered) {
+    const now = Date.now();
+    if (_stockUpvcCache && now - _stockUpvcCache.ts < 15_000) {
+      return Promise.resolve(_stockUpvcCache.data);
+    }
+    if (_stockUpvcInFlight) return _stockUpvcInFlight;
+  }
   const query = new URLSearchParams();
   if (params.type) query.set('type', params.type);
   if (params.colour) query.set('colour', params.colour);
   if (params.lengthFt !== undefined) query.set('lengthFt', String(params.lengthFt));
   if (params.q) query.set('q', params.q);
-  return send<ServerUpvcStock>(`/stock/upvc?${query.toString()}`);
+  const req = send<ServerUpvcStock>(`/stock/upvc?${query.toString()}`);
+  if (!isUnfiltered) return req;
+  _stockUpvcInFlight = req
+    .then((res) => {
+      _stockUpvcCache = { data: res, ts: Date.now() };
+      return res;
+    })
+    .finally(() => {
+      _stockUpvcInFlight = null;
+    });
+  return _stockUpvcInFlight;
 }
 
 // ── the two honest gaps (GET /stock/accessories, GET /stock/production) ──

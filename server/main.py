@@ -14,6 +14,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -46,13 +47,6 @@ except Exception as _fb_err:
 app = FastAPI(title="Operations API", version="1.0.0")
 
 def ensure_latest_stock_snapshot(force: bool = False) -> dict | None:
-    stock_path = get_default_stock_path()
-    has_file = os.path.exists(stock_path)
-    try:
-        mtime = os.path.getmtime(stock_path) if has_file else 0.0
-    except OSError:
-        mtime = 0.0
-
     cur_snap = STATE.get("latest_snapshot")
     if not force and cur_snap is None:
         db_snap, db_mtime = db.load_latest_stock_snapshot()
@@ -60,6 +54,18 @@ def ensure_latest_stock_snapshot(force: bool = False) -> dict | None:
             STATE["latest_snapshot"] = db_snap
             STATE["stock_file_mtime"] = db_mtime
             cur_snap = db_snap
+
+    now_ts = time.monotonic()
+    if not force and cur_snap is not None and (now_ts - float(STATE.get("_stock_checked_at") or 0.0)) < 5.0:
+        return cur_snap
+    STATE["_stock_checked_at"] = now_ts
+
+    stock_path = get_default_stock_path()
+    has_file = os.path.exists(stock_path)
+    try:
+        mtime = os.path.getmtime(stock_path) if has_file else 0.0
+    except OSError:
+        mtime = 0.0
 
     if not has_file:
         return cur_snap
@@ -70,6 +76,7 @@ def ensure_latest_stock_snapshot(force: bool = False) -> dict | None:
             snap = extract_3sheet_stock(stock_path)
             STATE["latest_snapshot"] = snap
             STATE["stock_file_mtime"] = mtime
+            STATE["_stock_summary_cache"] = None
             db.save_stock_snapshot(snap, mtime)
             return snap
         except Exception as e:
@@ -165,6 +172,11 @@ def seed_all_accounting_books() -> dict[str, Any]:
         "skippedCount": total_skipped,
         "newPartiesCount": total_new_parties
     }
+
+from fastapi.middleware.gzip import GZipMiddleware
+
+# Enable GZip compression for large JSON payloads (stock summary, debtors, etc.)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 # Enable CORS for Web panel & Mobile
 app.add_middleware(
@@ -6797,6 +6809,10 @@ def get_stock_summary():
     snap = ensure_latest_stock_snapshot()
 
     snap = STATE["latest_snapshot"]
+    cache_key = (snap.get("file_sha256"), snap.get("synced_at")) if snap else ("none", "none")
+    cached_entry = STATE.get("_stock_summary_cache")
+    if cached_entry and cached_entry[0] == cache_key:
+        return cached_entry[1]
     metal_items = snap.get("metal_slit_coils", []) if snap else []
     metal_profiles = snap.get("metal_profiles", []) if snap else []
     gp_sheets = snap.get("gp_sheets", []) if snap else []
@@ -7011,7 +7027,7 @@ def get_stock_summary():
                 "carryReason": None
             })
 
-    return {
+    summary_payload = {
         "available": True,
         "snapshot": {
             "available": True,
@@ -7162,6 +7178,8 @@ def get_stock_summary():
         "warnings": [],
         "stockMovementsCreated": False
     }
+    STATE["_stock_summary_cache"] = (cache_key, summary_payload)
+    return summary_payload
 
 @app.get("/api/v1/stock/items")
 @app.get("/api/v1/stock/imported")
@@ -7305,7 +7323,7 @@ def get_upvc_stock(
         "staleCount": 0
     }
 
-    return {
+    summary_payload = {
         "available": True,
         "batchId": "SIM-BATCH-001",
         "appliedAt": snap["synced_at"] if snap else "2026-10-26T10:52:40+05:30",

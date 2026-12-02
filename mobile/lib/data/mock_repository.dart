@@ -409,6 +409,10 @@ class MockRepository extends ChangeNotifier {
   /// Live two-way sync with backend REST API
   Future<void> syncWithBackend() async {
     try {
+      // Warm stock snapshot cache in background so Stock Inventory opens instantly
+      unawaited(ApiSyncService.fetchStockSummary());
+      unawaited(ApiSyncService.fetchStockUpvc());
+
       // 0. Dashboard Cockpit & Executive Summary
       final summary = await ApiSyncService.fetchDashboardSummary();
       if (summary != null) {
