@@ -11,7 +11,7 @@ def test_debtors_summary_returns_full_outstanding_count_not_page_size():
     summary = body["summary"]
     assert summary["totalCount"] == body["total"]
     assert summary["withOutstandingCount"] > 20
-    assert summary["totalReceivablesPaise"] != 0
+    assert summary["totalReceivablesPaise"] > 0
 
 
 def test_debtors_sort_by_aging_desc_and_filters():

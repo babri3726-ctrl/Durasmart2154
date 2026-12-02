@@ -2452,8 +2452,15 @@ def get_debtors(
         items = [d for d in items if (d.get("tallyStatus") or "unbenchmarked").lower() == sf]
 
     # Full-dataset KPI summary across all matching items (not just the current page)
-    total_receivables_paise = sum(int(round(float(d.get("balance", 0.0) or 0.0) * 100)) for d in items)
-    with_outstanding_count = sum(1 for d in items if abs(float(d.get("balance", 0.0) or 0.0)) > 0)
+    if is_creditor_mode:
+        total_receivables_paise = sum(abs(int(round(float(d.get("balance", 0.0) or 0.0) * 100))) for d in items)
+    else:
+        total_receivables_paise = sum(
+            int(round(float(d.get("balance", 0.0) or 0.0) * 100))
+            for d in items
+            if float(d.get("balance", 0.0) or 0.0) > 0
+        )
+    with_outstanding_count = sum(1 for d in items if float(d.get("balance", 0.0) or 0.0) > 0) if not is_creditor_mode else sum(1 for d in items if abs(float(d.get("balance", 0.0) or 0.0)) > 0)
 
     sort_mode = (sortBy or "balance_desc").strip().lower()
     if sort_mode == "aging_desc":
