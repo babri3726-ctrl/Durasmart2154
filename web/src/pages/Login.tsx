@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Eye, EyeOff, Lock, User, Sparkles, Building2, AlertCircle } from 'lucide-react';
+import { Eye, EyeOff, Lock, User, Sparkles, Building2, AlertCircle, Smartphone, Download } from 'lucide-react';
 import { useLiveSession } from '../lib/liveSession';
 import { ServerError, signIn, signInWithFirebaseToken } from '../lib/serverApi';
+import { API_BASE_URL } from '../lib/apiTransport';
 import { auth } from '../lib/firebase';
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword } from 'firebase/auth';
 import { APP_NAME, APP_SUBTITLE } from '../lib/appConfig';
@@ -14,7 +15,34 @@ export default function Login() {
   const [show, setShow] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [apkMeta, setApkMeta] = useState<{ versionName: string; downloadUrl: string } | null>(null);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    let active = true;
+    const base = API_BASE_URL || '';
+    fetch(`${base}/api/v1/app/version`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        const rawUrl = typeof data.download_url === 'string' && data.download_url
+          ? data.download_url
+          : '/api/v1/app/latest-apk';
+        const resolvedUrl = rawUrl.startsWith('http') ? rawUrl : `${base}${rawUrl}`;
+        setApkMeta({
+          versionName: typeof data.version_name === 'string' ? data.version_name : '1.1.10',
+          downloadUrl: resolvedUrl,
+        });
+      })
+      .catch(() => {
+        // Silent fallback to default static/API APK path
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const apkDownloadHref = apkMeta?.downloadUrl ?? `${API_BASE_URL || ''}/api/v1/app/latest-apk`;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -214,6 +242,34 @@ export default function Login() {
               </Link>
             </p>
           </div>
+        </div>
+
+        {/* Android APK Download Card */}
+        <div className="rounded-2xl border border-indigo-100 bg-white/90 backdrop-blur-sm p-4 shadow-sm flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-10 w-10 shrink-0 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-100">
+              <Smartphone size={20} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <p className="text-[13px] font-bold text-slate-900 truncate">DuraSmart Android App</p>
+                <span className="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200/70">
+                  v{apkMeta?.versionName ?? '1.1.10'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 truncate">
+                Download latest APK for field sales &amp; dispatch
+              </p>
+            </div>
+          </div>
+          <a
+            href={apkDownloadHref}
+            download="DuraSmart-latest.apk"
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-[12px] font-bold text-white shadow-sm hover:bg-indigo-600 active:scale-[0.98] transition-all"
+          >
+            <Download size={14} />
+            <span>Download APK</span>
+          </a>
         </div>
 
         {/* Footer info */}
