@@ -117,8 +117,8 @@ class MockRepository extends ChangeNotifier {
   int? serverActiveDealers;
   int? serverSalesTeamCount;
   List<SalespersonSummary> salespersonSummaries = [];
-  static const int currentVersionCode = 24;
-  static const String currentVersionName = '1.1.11';
+  static const int currentVersionCode = 25;
+  static const String currentVersionName = '1.1.12';
   AppUpdateInfo? availableUpdate;
   Timer? _syncTimer;
 
@@ -1341,6 +1341,25 @@ class MockRepository extends ChangeNotifier {
     );
     notifyListeners();
     return order;
+  }
+
+  /// Deletes an order on the server first; returns null on success or the server error reason.
+  Future<String?> deleteOrderAsync(String orderId) async {
+    final err = await ApiSyncService.deleteOrderWithReason(orderId);
+    if (err != null) {
+      return err;
+    }
+    final idx = orders.indexWhere((o) => o.id == orderId);
+    if (idx != -1) {
+      final order = orders.removeAt(idx);
+      _pushNotification(
+        'Order deleted',
+        '${order.number} permanently deleted',
+      );
+      notifyListeners();
+    }
+    unawaited(syncWithBackend());
+    return null;
   }
 
   bool deleteOrder(String orderId) {

@@ -414,19 +414,41 @@ class ApiSyncService {
     }
   }
 
-  /// Deletes an order on the backend /api/v1/orders/$orderId
-  static Future<bool> deleteOrder(String orderId) async {
+  /// Deletes an order on the backend /api/v1/orders/$orderId.
+  /// Returns null on success, or an error detail message from the server.
+  static Future<String?> deleteOrderWithReason(String orderId) async {
     final host = await resolveWorkingHost();
-    if (host == null) return false;
+    if (host == null) return null; // Offline/local-only mode
     try {
       final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 4);
+        ..connectionTimeout = const Duration(seconds: 6);
       final req = await client.deleteUrl(Uri.parse('$host/api/v1/orders/$orderId'));
+      if (authToken != null) {
+        req.headers.set('Authorization', 'Bearer $authToken');
+      }
       final resp = await req.close();
-      return resp.statusCode == 200;
-    } catch (_) {
-      return false;
+      final body = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode == 200 || resp.statusCode == 204) {
+        return null;
+      }
+      try {
+        final decoded = jsonDecode(body);
+        if (decoded is Map) {
+          final msg = decoded['detail'] ?? decoded['message'] ?? decoded['error'];
+          if (msg != null && msg.toString().trim().isNotEmpty) {
+            return msg.toString().trim();
+          }
+        }
+      } catch (_) {}
+      return 'Failed to delete order (HTTP ${resp.statusCode}).';
+    } catch (e) {
+      return 'Could not reach server to delete order.';
     }
+  }
+
+  /// Deletes an order on the backend /api/v1/orders/$orderId
+  static Future<bool> deleteOrder(String orderId) async {
+    return (await deleteOrderWithReason(orderId)) == null;
   }
 
   /// Updates order status on the backend /api/v1/orders/$orderId/status

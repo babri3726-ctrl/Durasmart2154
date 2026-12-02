@@ -62,18 +62,29 @@ class OrderDetailScreen extends StatelessWidget {
             onPressed: () async {
               final confirmed = await ConfirmDialog.show(
                 context,
-                title: 'Delete order',
+                title: 'Delete order permanently',
                 message:
-                    'Are you sure you want to permanently delete order ${order.number}?',
-                confirmLabel: 'Delete order',
+                    'Are you sure you want to permanently delete Order ${order.number}? If this order has active dispatches, void them first.',
+                confirmLabel: 'Delete permanently',
                 danger: true,
               );
               if (confirmed && context.mounted) {
-                repo.deleteOrder(order.id);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Order ${order.number} deleted')),
-                );
-                Navigator.pop(context);
+                final err = await repo.deleteOrderAsync(order.id);
+                if (!context.mounted) return;
+                if (err != null) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(err),
+                      backgroundColor: AppColors.red,
+                      duration: const Duration(seconds: 5),
+                    ),
+                  );
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Order ${order.number} deleted')),
+                  );
+                  Navigator.pop(context);
+                }
               }
             },
           ),
@@ -328,15 +339,26 @@ class OrderDetailScreen extends StatelessWidget {
                             danger: true,
                           );
                           if (confirmed && context.mounted) {
-                            repo.deleteOrder(order.id);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Order ${order.number} cancelled',
+                            final err = await repo.deleteOrderAsync(order.id);
+                            if (!context.mounted) return;
+                            if (err != null) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(err),
+                                  backgroundColor: AppColors.red,
+                                  duration: const Duration(seconds: 5),
                                 ),
-                              ),
-                            );
-                            Navigator.pop(context);
+                              );
+                            } else {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Order ${order.number} cancelled',
+                                  ),
+                                ),
+                              );
+                              Navigator.pop(context);
+                            }
                           }
                         },
                         icon: const Icon(Icons.cancel_outlined, size: 16),
