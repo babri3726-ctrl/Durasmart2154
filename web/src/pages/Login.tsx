@@ -25,8 +25,8 @@ export default function Login() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data) return;
-        const versionCode = typeof data.version_code === 'number' ? data.version_code : 26;
-        const versionName = typeof data.version_name === 'string' ? data.version_name : '1.1.13';
+        const versionCode = typeof data.version_code === 'number' ? data.version_code : 27;
+        const versionName = typeof data.version_name === 'string' ? data.version_name : '1.1.14';
         const rawUrl = typeof data.download_url === 'string' && data.download_url
           ? data.download_url
           : `/api/v1/app/latest-apk?v=${versionCode}`;
@@ -46,8 +46,8 @@ export default function Login() {
     };
   }, []);
 
-  const apkVersionName = apkMeta?.versionName ?? '1.1.13';
-  const apkDownloadHref = apkMeta?.downloadUrl ?? `${API_BASE_URL || ''}/api/v1/app/latest-apk?v=26`;
+  const apkVersionName = apkMeta?.versionName ?? '1.1.14';
+  const apkDownloadHref = apkMeta?.downloadUrl ?? `${API_BASE_URL || ''}/api/v1/app/latest-apk?v=27`;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();

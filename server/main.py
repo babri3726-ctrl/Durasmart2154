@@ -4049,8 +4049,8 @@ def get_discount_ledger():
             "vouchers": vouchers
         }
 
-APP_VERSION_CODE = 26
-APP_VERSION_NAME = "1.1.13"
+APP_VERSION_CODE = 27
+APP_VERSION_NAME = "1.1.14"
 
 @app.get("/api/v1/app/version")
 def get_app_version():
@@ -4058,7 +4058,7 @@ def get_app_version():
         "version_code": APP_VERSION_CODE,
         "version_name": APP_VERSION_NAME,
         "download_url": f"/api/v1/app/latest-apk?v={APP_VERSION_CODE}",
-        "release_notes": "Order slip photo now syncs from APK to backend, shows in Order & Dispatch screens on both APK and Web Panel, and APK downloads use cache-busted versioned filenames.",
+        "release_notes": "Debtor Master filtered & selected Excel (.xlsx) report download in Mobile APK & Web Panel, plus order slip photo sync and cache-busted APK updates.",
         "mandatory": False,
         "published_at": datetime.now().isoformat()
     }
