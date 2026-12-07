@@ -1463,4 +1463,55 @@ class ApiSyncService {
       return false;
     }
   }
+
+  /// Downloads filtered Debtor/Creditor Excel report (.xlsx) into temp storage.
+  static Future<File?> downloadDebtorsExcel({
+    String? q,
+    String? state,
+    String? salesperson,
+    String? statusFilter,
+    String? ledgerType,
+    List<String>? ids,
+  }) async {
+    final host = await resolveWorkingHost();
+    if (host == null) return null;
+    try {
+      final params = <String, String>{};
+      if (q != null && q.trim().isNotEmpty) params['q'] = q.trim();
+      if (state != null && state.trim().isNotEmpty && state.toLowerCase() != 'all') {
+        params['state'] = state.trim();
+      }
+      if (salesperson != null && salesperson.trim().isNotEmpty && salesperson.toLowerCase() != 'all') {
+        params['salesperson'] = salesperson.trim();
+      }
+      if (statusFilter != null && statusFilter.trim().isNotEmpty && statusFilter.toLowerCase() != 'all') {
+        params['statusFilter'] = statusFilter.trim();
+      }
+      if (ledgerType != null && ledgerType.trim().isNotEmpty) {
+        params['ledgerType'] = ledgerType.trim();
+      }
+      if (ids != null && ids.isNotEmpty) {
+        params['ids'] = ids.join(',');
+      }
+      final uri = Uri.parse('$host/api/v1/debtors/export-excel').replace(queryParameters: params);
+      final req = await _sharedClient.getUrl(uri);
+      if (authToken != null) {
+        req.headers.set('Authorization', 'Bearer $authToken');
+      }
+      final resp = await req.close();
+      if (resp.statusCode != 200) {
+        await resp.drain<void>();
+        return null;
+      }
+      final bytes = await resp.fold<List<int>>([], (acc, chunk) => acc..addAll(chunk));
+      final dir = await getTemporaryDirectory();
+      final prefix = ledgerType == 'creditors' ? 'Creditors' : 'Debtors';
+      final dateStr = DateTime.now().toIso8601String().substring(0, 10);
+      final file = File('${dir.path}/DuraSmart-$prefix-Report-$dateStr.xlsx');
+      await file.writeAsBytes(bytes, flush: true);
+      return file;
+    } catch (_) {
+      return null;
+    }
+  }
 }

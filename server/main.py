@@ -2343,8 +2343,8 @@ class DebtorUpdate(BaseModel):
     balance: float | None = None
     status: str | None = None
 
-@app.get("/api/v1/debtors")
-def get_debtors(
+def _filter_and_sort_debtors(
+    caller: dict[str, Any],
     q: str | None = None,
     state: str | None = None,
     salesperson: str | None = None,
@@ -2358,14 +2358,8 @@ def get_debtors(
     maxAmount: float | None = None,
     dateFrom: str | None = None,
     dateTo: str | None = None,
-    page: int = 1,
-    pageSize: int = 50,
-    authorization: str | None = Header(None),
-    x_user_role: str | None = Header(None, alias="X-User-Role"),
-    x_user_id: str | None = Header(None, alias="X-User-Id"),
-    x_employee_id: str | None = Header(None, alias="X-Employee-Id"),
-):
-    caller = resolve_caller(authorization, x_user_role, x_user_id, x_employee_id)
+    ids: str | None = None,
+) -> dict[str, Any]:
     try:
         persisted = db.load_all_persisted_state()
         if persisted.get("debtors"):
@@ -2394,6 +2388,12 @@ def get_debtors(
             if is_sundry_debtor(d.get("name", ""), d.get("party_type"))
         ]
 
+    # Explicit selected party IDs filter (used by Excel export when checkboxes are ticked)
+    if ids and ids.strip():
+        id_set = {x.strip() for x in ids.split(",") if x.strip()}
+        if id_set:
+            items = [d for d in items if d.get("id") in id_set]
+
     # Search filter by party name, city, station, or id
     if q and q.strip():
         folded = q.strip().lower()
@@ -2407,11 +2407,12 @@ def get_debtors(
             or folded in (d.get("salesperson") or "").lower()
         ]
 
+    # State filter
+    if state and state.strip() and state.strip().lower() != "all":
+        st_low = state.strip().lower()
+        items = [d for d in items if st_low in (d.get("state") or "").strip().lower()]
+
     # Debtor Balance Scoping Rules:
-    # 1. Salesperson ONLY sees their assigned debtors and their respective balances.
-    # 2. Dispatch Person sees ALL debtor balances.
-    # 3. Owner sees ALL debtor balances.
-    # 4. None other sees debtor balances.
     if caller["isSales"]:
         sp_id = caller["employeeId"]
         sp_name = (caller.get("employeeName") or "").strip().lower()
@@ -2421,8 +2422,9 @@ def get_debtors(
             or (sp_name and (d.get("salesperson") or "").strip().lower() == sp_name)
         ]
     elif caller["isOwner"] or caller["isDispatch"]:
-        if salesperson:
-            items = [d for d in items if (d.get("salesperson") or "").lower() == salesperson.lower()]
+        if salesperson and salesperson.strip() and salesperson.strip().lower() != "all":
+            sp_low = salesperson.strip().lower()
+            items = [d for d in items if (d.get("salesperson") or "").strip().lower() == sp_low]
     else:
         items = []
 
@@ -2434,7 +2436,7 @@ def get_debtors(
         ltr = letter.strip().upper()[0]
         items = [d for d in items if (d.get("name") or "").strip().upper().startswith(ltr)]
 
-    # Amount range filter (rupees, uses absolute or signed balance depending on filter)
+    # Amount range filter (rupees)
     if minAmount is not None:
         items = [d for d in items if abs(float(d.get("balance", 0.0) or 0.0)) >= minAmount]
     if maxAmount is not None:
@@ -2457,7 +2459,6 @@ def get_debtors(
         sf = statusFilter.lower().strip()
         items = [d for d in items if (d.get("tallyStatus") or "unbenchmarked").lower() == sf]
 
-    # Full-dataset KPI summary across all matching items (not just the current page)
     if is_creditor_mode:
         total_receivables_paise = sum(abs(int(round(float(d.get("balance", 0.0) or 0.0) * 100))) for d in items)
     else:
@@ -2493,7 +2494,6 @@ def get_debtors(
     elif sort_mode == "name_desc":
         items.sort(key=lambda d: (d.get("name") or "").strip().lower(), reverse=True)
     else:
-        # Default: highest balance to lowest
         items.sort(
             key=lambda d: (
                 float(d.get("balance", 0.0) or 0.0) > 0,
@@ -2502,6 +2502,57 @@ def get_debtors(
             reverse=True,
         )
 
+    return {
+        "items": items,
+        "is_creditor_mode": is_creditor_mode,
+        "mismatch_total": mismatch_total,
+        "verified_total": verified_total,
+        "unbenchmarked_total": unbenchmarked_total,
+        "total_receivables_paise": total_receivables_paise,
+        "with_outstanding_count": with_outstanding_count,
+    }
+
+
+@app.get("/api/v1/debtors")
+def get_debtors(
+    q: str | None = None,
+    state: str | None = None,
+    salesperson: str | None = None,
+    statusFilter: str | None = None,
+    partyType: str | None = None,
+    ledgerType: str | None = None,
+    activeOnly: bool = False,
+    sortBy: str | None = None,
+    letter: str | None = None,
+    minAmount: float | None = None,
+    maxAmount: float | None = None,
+    dateFrom: str | None = None,
+    dateTo: str | None = None,
+    page: int = 1,
+    pageSize: int = 50,
+    authorization: str | None = Header(None),
+    x_user_role: str | None = Header(None, alias="X-User-Role"),
+    x_user_id: str | None = Header(None, alias="X-User-Id"),
+    x_employee_id: str | None = Header(None, alias="X-Employee-Id"),
+):
+    caller = resolve_caller(authorization, x_user_role, x_user_id, x_employee_id)
+    res = _filter_and_sort_debtors(
+        caller=caller,
+        q=q,
+        state=state,
+        salesperson=salesperson,
+        statusFilter=statusFilter,
+        partyType=partyType,
+        ledgerType=ledgerType,
+        activeOnly=activeOnly,
+        sortBy=sortBy,
+        letter=letter,
+        minAmount=minAmount,
+        maxAmount=maxAmount,
+        dateFrom=dateFrom,
+        dateTo=dateTo,
+    )
+    items = res["items"]
     total = len(items)
     start = (page - 1) * pageSize
     end = start + pageSize
@@ -2546,14 +2597,227 @@ def get_debtors(
         "total": total,
         "nextCursor": None,
         "summary": {
-            "mismatchCount": mismatch_total,
-            "verifiedCount": verified_total,
-            "unbenchmarkedCount": unbenchmarked_total,
+            "mismatchCount": res["mismatch_total"],
+            "verifiedCount": res["verified_total"],
+            "unbenchmarkedCount": res["unbenchmarked_total"],
             "totalCount": total,
-            "totalReceivablesPaise": total_receivables_paise,
-            "withOutstandingCount": with_outstanding_count,
+            "totalReceivablesPaise": res["total_receivables_paise"],
+            "withOutstandingCount": res["with_outstanding_count"],
         }
     }
+
+
+@app.get("/api/v1/debtors/export-excel")
+def export_debtors_excel(
+    q: str | None = None,
+    state: str | None = None,
+    salesperson: str | None = None,
+    statusFilter: str | None = None,
+    partyType: str | None = None,
+    ledgerType: str | None = None,
+    activeOnly: bool = False,
+    sortBy: str | None = None,
+    letter: str | None = None,
+    minAmount: float | None = None,
+    maxAmount: float | None = None,
+    dateFrom: str | None = None,
+    dateTo: str | None = None,
+    ids: str | None = None,
+    authorization: str | None = Header(None),
+    x_user_role: str | None = Header(None, alias="X-User-Role"),
+    x_user_id: str | None = Header(None, alias="X-User-Id"),
+    x_employee_id: str | None = Header(None, alias="X-Employee-Id"),
+):
+    caller = resolve_caller(authorization, x_user_role, x_user_id, x_employee_id)
+    res = _filter_and_sort_debtors(
+        caller=caller,
+        q=q,
+        state=state,
+        salesperson=salesperson,
+        statusFilter=statusFilter,
+        partyType=partyType,
+        ledgerType=ledgerType,
+        activeOnly=activeOnly,
+        sortBy=sortBy,
+        letter=letter,
+        minAmount=minAmount,
+        maxAmount=maxAmount,
+        dateFrom=dateFrom,
+        dateTo=dateTo,
+        ids=ids,
+    )
+    items = res["items"]
+    is_creditor_mode = res["is_creditor_mode"]
+
+    import io
+    import openpyxl
+    from fastapi.responses import StreamingResponse
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Creditors Report" if is_creditor_mode else "Debtors Report"
+
+    title_text = (
+        "DuraSmart — Sundry Creditors Balance Report"
+        if is_creditor_mode
+        else "DuraSmart — Sundry Debtors Balance Report"
+    )
+    filter_parts = []
+    if state and state.lower() != "all":
+        filter_parts.append(f"State: {state}")
+    if salesperson and salesperson.lower() != "all":
+        filter_parts.append(f"Salesperson: {salesperson}")
+    if activeOnly:
+        filter_parts.append("Active Only")
+    if statusFilter and statusFilter.lower() != "all":
+        filter_parts.append(f"Status: {statusFilter}")
+    if letter and letter.lower() != "all":
+        filter_parts.append(f"Starts with: {letter}")
+    if minAmount is not None or maxAmount is not None:
+        filter_parts.append(f"Balance Range: {minAmount or 0} – {maxAmount or 'Any'}")
+    if dateFrom or dateTo:
+        filter_parts.append(f"Date: {dateFrom or '...'} to {dateTo or '...'}")
+    if q and q.strip():
+        filter_parts.append(f"Search: '{q.strip()}'")
+    if ids and ids.strip():
+        filter_parts.append(f"Selected Parties: {len(items)}")
+
+    ws.merge_cells("A1:N1")
+    ws["A1"] = title_text
+    ws["A1"].font = Font(name="Calibri", size=14, bold=True, color="0F172A")
+    ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 24
+
+    ws.merge_cells("A2:N2")
+    filter_summary = " | ".join(filter_parts) if filter_parts else "All Parties (No Filter)"
+    ws["A2"] = f"Generated: {datetime.now().strftime('%d-%b-%Y %I:%M %p')}   •   Parties: {len(items)}   •   Filters: {filter_summary}"
+    ws["A2"].font = Font(name="Calibri", size=10, italic=True, color="475569")
+    ws.row_dimensions[2].height = 18
+
+    headers = [
+        "Sr. No.",
+        "Debtor / Party Name",
+        "Station / City",
+        "State",
+        "Salesperson",
+        "Mobile",
+        "Opening Balance (₹)",
+        "Opening Dr/Cr",
+        "Current Balance (₹)",
+        "Dr / Cr",
+        "Tally Benchmark (₹)",
+        "Tally Status",
+        "Max Aging (Days)",
+        "Last Txn Date",
+    ]
+
+    header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    header_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    thin_side = Side(border_style="thin", color="CBD5E1")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    header_row = 4
+    ws.row_dimensions[header_row].height = 22
+    for col_idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=header_row, column=col_idx, value=h)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(
+            horizontal="right" if col_idx in (1, 7, 9, 11, 13) else "left",
+            vertical="center",
+        )
+        cell.border = cell_border
+
+    total_opening = 0.0
+    total_closing = 0.0
+    total_benchmark = 0.0
+
+    for idx, d in enumerate(items, start=1):
+        r = header_row + idx
+        op_flt = float(d.get("openingBalance", round(int(d.get("openingPaise", 0) or 0) / 100.0, 2)) or 0.0)
+        bal_flt = float(d.get("balance", 0.0) or 0.0)
+        bench_raw = d.get("tallyClosing")
+        bench_flt = float(bench_raw) if bench_raw is not None else None
+
+        total_opening += op_flt
+        total_closing += bal_flt
+        if bench_flt is not None:
+            total_benchmark += bench_flt
+
+        op_type = "Cr" if op_flt < 0 else "Dr" if op_flt > 0 else "Nil"
+        bal_type = "Cr" if bal_flt < 0 else "Dr" if bal_flt > 0 else "Nil"
+        station = d.get("city") or d.get("district") or ""
+
+        row_vals = [
+            idx,
+            d.get("name") or "",
+            station,
+            d.get("state") or "",
+            d.get("salesperson") or "",
+            d.get("mobile") or "",
+            round(abs(op_flt), 2),
+            op_type,
+            round(abs(bal_flt), 2),
+            bal_type,
+            round(abs(bench_flt), 2) if bench_flt is not None else None,
+            (d.get("tallyStatus") or "unbenchmarked").capitalize(),
+            int(d.get("maxAgingDays", 0) or 0),
+            d.get("lastTxnDate") or "",
+        ]
+        for col_idx, val in enumerate(row_vals, start=1):
+            cell = ws.cell(row=r, column=col_idx, value=val)
+            cell.border = cell_border
+            cell.font = Font(name="Calibri", size=10, color="0F172A")
+            if col_idx in (7, 9, 11):
+                cell.number_format = "#,##0.00"
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            elif col_idx in (1, 13):
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            else:
+                cell.alignment = Alignment(horizontal="left", vertical="center")
+
+    # Total Row
+    tot_row = header_row + len(items) + 1
+    tot_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    tot_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+    tot_op_type = "Cr" if total_opening < 0 else "Dr" if total_opening > 0 else "Nil"
+    tot_bal_type = "Cr" if total_closing < 0 else "Dr" if total_closing > 0 else "Nil"
+
+    ws.cell(row=tot_row, column=2, value=f"TOTAL ({len(items)} Parties)")
+    ws.cell(row=tot_row, column=7, value=round(abs(total_opening), 2)).number_format = "#,##0.00"
+    ws.cell(row=tot_row, column=8, value=tot_op_type)
+    ws.cell(row=tot_row, column=9, value=round(abs(total_closing), 2)).number_format = "#,##0.00"
+    ws.cell(row=tot_row, column=10, value=tot_bal_type)
+    ws.cell(row=tot_row, column=11, value=round(abs(total_benchmark), 2)).number_format = "#,##0.00"
+
+    for col_idx in range(1, len(headers) + 1):
+        c = ws.cell(row=tot_row, column=col_idx)
+        c.fill = tot_fill
+        c.font = tot_font
+        c.border = cell_border
+
+    ws.freeze_panes = f"A{header_row + 1}"
+
+    col_widths = [8, 36, 18, 14, 20, 15, 18, 13, 18, 9, 18, 14, 15, 14]
+    for idx, w in enumerate(col_widths, start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = w
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    prefix = "Creditors" if is_creditor_mode else "Debtors"
+    filename = f"DuraSmart-{prefix}-Report-{datetime.now().strftime('%Y-%m-%d')}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
+    )
 
 @app.get("/api/v1/creditors")
 def get_creditors(

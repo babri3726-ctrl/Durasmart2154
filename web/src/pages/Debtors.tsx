@@ -69,6 +69,7 @@ import { useLiveSession } from '../lib/liveSession';
 import { invalidate, syncKeys, useSyncToken } from '../lib/syncStore';
 import {
   applyDebtorWorkbook,
+  downloadDebtorsExcel,
   listDebtors,
   previewDebtorWorkbook,
   createDebtor,
@@ -1669,6 +1670,10 @@ function DebtorListCard() {
   const [maxAmount, setMaxAmount] = useState<string>('');
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
+  const [stateFilter, setStateFilter] = useState<string>('all');
+  const [salespersonFilter, setSalespersonFilter] = useState<string>('all');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [exportingExcel, setExportingExcel] = useState(false);
   const [syncingBenchmarks, setSyncingBenchmarks] = useState(false);
   const [benchmarksMessage, setBenchmarksMessage] = useState<string | null>(null);
   const [syncingHrPb, setSyncingHrPb] = useState(false);
@@ -1756,6 +1761,26 @@ function DebtorListCard() {
     };
   }, []);
 
+  const buildFilterParams = useCallback(() => {
+    const parsedMin = minAmount.trim() !== '' ? Number(minAmount) : undefined;
+    const parsedMax = maxAmount.trim() !== '' ? Number(maxAmount) : undefined;
+    return {
+      q: term.trim() || undefined,
+      activeOnly: activeOnly ? true : undefined,
+      statusFilter: statusFilter !== 'all' ? statusFilter : undefined,
+      ledgerType: ledgerType,
+      partyType: ledgerType === 'creditors' ? 'supplier' : 'customer',
+      state: stateFilter !== 'all' ? stateFilter : undefined,
+      salesperson: salespersonFilter !== 'all' ? salespersonFilter : undefined,
+      sortBy,
+      letter: letterFilter !== 'all' ? letterFilter : undefined,
+      minAmount: parsedMin !== undefined && !Number.isNaN(parsedMin) ? parsedMin : undefined,
+      maxAmount: parsedMax !== undefined && !Number.isNaN(parsedMax) ? parsedMax : undefined,
+      dateFrom: dateFrom || undefined,
+      dateTo: dateTo || undefined,
+    };
+  }, [term, activeOnly, statusFilter, ledgerType, stateFilter, salespersonFilter, sortBy, letterFilter, minAmount, maxAmount, dateFrom, dateTo]);
+
   const load = useCallback(
     (folded: string, p: number) => {
       const parsedMin = minAmount.trim() !== '' ? Number(minAmount) : undefined;
@@ -1766,6 +1791,8 @@ function DebtorListCard() {
         statusFilter: statusFilter !== 'all' ? statusFilter : undefined,
         ledgerType: ledgerType,
         partyType: ledgerType === 'creditors' ? 'supplier' : 'customer',
+        state: stateFilter !== 'all' ? stateFilter : undefined,
+        salesperson: salespersonFilter !== 'all' ? salespersonFilter : undefined,
         sortBy,
         letter: letterFilter !== 'all' ? letterFilter : undefined,
         minAmount: parsedMin !== undefined && !Number.isNaN(parsedMin) ? parsedMin : undefined,
@@ -1776,8 +1803,27 @@ function DebtorListCard() {
         pageSize: PAGE_SIZE,
       });
     },
-    [activeOnly, statusFilter, ledgerType, sortBy, letterFilter, minAmount, maxAmount, dateFrom, dateTo],
+    [activeOnly, statusFilter, ledgerType, stateFilter, salespersonFilter, sortBy, letterFilter, minAmount, maxAmount, dateFrom, dateTo],
   );
+
+  const handleDownloadExcel = async () => {
+    setExportingExcel(true);
+    try {
+      await downloadDebtorsExcel({
+        ...buildFilterParams(),
+        ids: selectedIds.size > 0 ? Array.from(selectedIds) : undefined,
+      });
+      toast.success(
+        selectedIds.size > 0
+          ? `Downloaded Excel for ${selectedIds.size} selected party(s)`
+          : 'Downloaded filtered Debtor Excel report',
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to download Excel report');
+    } finally {
+      setExportingExcel(false);
+    }
+  };
 
   const handleSyncBenchmarks = async () => {
     setSyncingBenchmarks(true);
@@ -2383,6 +2429,46 @@ function DebtorListCard() {
           />
         </div>
 
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] font-bold uppercase tracking-wide text-muted">State</span>
+          <select
+            value={stateFilter}
+            onChange={(e) => {
+              setStateFilter(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-semibold text-ink focus:outline-none"
+          >
+            <option value="all">All States</option>
+            <option value="Punjab">Punjab</option>
+            <option value="Haryana">Haryana</option>
+            <option value="Himachal">Himachal</option>
+            <option value="Chandigarh">Chandigarh</option>
+            <option value="Delhi">Delhi</option>
+            <option value="Rajasthan">Rajasthan</option>
+            <option value="Uttar Pradesh">Uttar Pradesh</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] font-bold uppercase tracking-wide text-muted">Salesperson</span>
+          <select
+            value={salespersonFilter}
+            onChange={(e) => {
+              setSalespersonFilter(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-semibold text-ink focus:outline-none"
+          >
+            <option value="all">All Salespersons</option>
+            {salespeople.map((sp) => (
+              <option key={sp} value={sp}>
+                {sp}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <div className="flex items-center gap-1">
           <span className="text-[10px] font-bold uppercase tracking-wide text-muted">Date</span>
           <input
@@ -2406,23 +2492,51 @@ function DebtorListCard() {
           />
         </div>
 
-        {(sortBy !== 'aging_desc' || letterFilter !== 'all' || minAmount !== '' || maxAmount !== '' || dateFrom !== '' || dateTo !== '') && (
+        {(sortBy !== 'aging_desc' || letterFilter !== 'all' || stateFilter !== 'all' || salespersonFilter !== 'all' || minAmount !== '' || maxAmount !== '' || dateFrom !== '' || dateTo !== '') && (
           <button
             type="button"
             onClick={() => {
               setSortBy('aging_desc');
               setLetterFilter('all');
+              setStateFilter('all');
+              setSalespersonFilter('all');
               setMinAmount('');
               setMaxAmount('');
               setDateFrom('');
               setDateTo('');
               setPage(1);
             }}
-            className="ml-auto rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-muted hover:text-ink"
+            className="rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-muted hover:text-ink"
           >
             Reset Filters
           </button>
         )}
+
+        <div className="ml-auto flex items-center gap-2">
+          {selectedIds.size > 0 && (
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-semibold text-muted hover:text-ink"
+            >
+              Clear ({selectedIds.size})
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={exportingExcel}
+            onClick={() => void handleDownloadExcel()}
+            className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+            title={selectedIds.size > 0 ? 'Download Excel for selected debtors' : 'Download Excel for all matching filtered debtors'}
+          >
+            <Download size={13} />
+            {exportingExcel
+              ? 'Exporting…'
+              : selectedIds.size > 0
+                ? `Download Excel (${selectedIds.size} selected)`
+                : 'Download Excel'}
+          </button>
+        </div>
       </div>
 
       <div className="mb-3">
@@ -2450,6 +2564,29 @@ function DebtorListCard() {
             <table className="w-full min-w-[700px] text-left text-[12px]">
               <thead>
                 <tr className="border-b border-line bg-canvas/40">
+                  <th className="w-8 px-2 py-2 text-center">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all on page"
+                      checked={rows.length > 0 && rows.every((r) => selectedIds.has(r.id || r.customerId || ''))}
+                      onChange={(e) => {
+                        const next = new Set(selectedIds);
+                        if (e.target.checked) {
+                          rows.forEach((r) => {
+                            const id = r.id || r.customerId;
+                            if (id) next.add(id);
+                          });
+                        } else {
+                          rows.forEach((r) => {
+                            const id = r.id || r.customerId;
+                            if (id) next.delete(id);
+                          });
+                        }
+                        setSelectedIds(next);
+                      }}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                  </th>
                   <th className="px-3 py-2 text-[10px] font-extrabold uppercase tracking-wide text-muted">
                     {ledgerType === 'creditors' ? 'Creditor / Supplier Name' : 'Party Name'}
                   </th>
@@ -2471,13 +2608,30 @@ function DebtorListCard() {
                   const balPaise = Math.round((row.balance !== undefined ? parseFloat(String(row.balance)) : (row.debitPaise || 0) / 100) * 100);
                   const isPos = balPaise > 0;
                   const isMismatch = row.tallyStatus === 'mismatch';
+                  const rowId = row.id || row.customerId || '';
+                  const isChecked = rowId !== '' && selectedIds.has(rowId);
                   return (
                     <tr
-                      key={row.id || row.customerId}
+                      key={rowId}
                       className={`border-b border-line/60 last:border-b-0 hover:bg-canvas/50 ${
                         isMismatch ? 'bg-amber-50/50 dark:bg-amber-950/20' : ''
                       }`}
                     >
+                      <td className="px-2 py-2 text-center align-middle">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${partyTitle}`}
+                          checked={isChecked}
+                          onChange={(e) => {
+                            if (!rowId) return;
+                            const next = new Set(selectedIds);
+                            if (e.target.checked) next.add(rowId);
+                            else next.delete(rowId);
+                            setSelectedIds(next);
+                          }}
+                          className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        />
+                      </td>
                       <td className="px-3 py-2 align-middle">
                         <div className="flex flex-col gap-0.5">
                           <div className="flex flex-wrap items-center gap-2">

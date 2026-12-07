@@ -2133,12 +2133,16 @@ export interface ListDebtorsParams {
   pageSize?: number;
 }
 
-export function listDebtors(params: ListDebtorsParams = {}): Promise<ServerPage<ServerDebtor>> {
+export interface ExportDebtorsParams extends ListDebtorsParams {
+  ids?: string[];
+}
+
+function buildDebtorsQuery(params: ExportDebtorsParams = {}): URLSearchParams {
   const query = new URLSearchParams();
   if (params.q) query.set('q', params.q);
   if (params.asOf) query.set('asOf', params.asOf);
-  if (params.state) query.set('state', params.state);
-  if (params.salesperson) query.set('salesperson', params.salesperson);
+  if (params.state && params.state !== 'all') query.set('state', params.state);
+  if (params.salesperson && params.salesperson !== 'all') query.set('salesperson', params.salesperson);
   if (params.statusFilter) query.set('statusFilter', params.statusFilter);
   if (params.partyType) query.set('partyType', params.partyType);
   if (params.ledgerType) query.set('ledgerType', params.ledgerType);
@@ -2149,9 +2153,42 @@ export function listDebtors(params: ListDebtorsParams = {}): Promise<ServerPage<
   if (params.maxAmount !== undefined && !Number.isNaN(params.maxAmount)) query.set('maxAmount', String(params.maxAmount));
   if (params.dateFrom) query.set('dateFrom', params.dateFrom);
   if (params.dateTo) query.set('dateTo', params.dateTo);
+  if (params.ids && params.ids.length > 0) query.set('ids', params.ids.join(','));
+  return query;
+}
+
+export function listDebtors(params: ListDebtorsParams = {}): Promise<ServerPage<ServerDebtor>> {
+  const query = buildDebtorsQuery(params);
   if (params.page) query.set('page', String(params.page));
   query.set('pageSize', String(params.pageSize ?? 50));
   return send<ServerPage<ServerDebtor>>(`/debtors?${query.toString()}`);
+}
+
+export async function downloadDebtorsExcel(params: ExportDebtorsParams = {}): Promise<void> {
+  const query = buildDebtorsQuery(params);
+  const token = typeof window !== 'undefined' ? window.localStorage.getItem(ACCESS_KEY) : null;
+  const resp = await transportFetch(`/debtors/export-excel?${query.toString()}`, {
+    method: 'GET',
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(errText || `Export failed (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const cd = resp.headers.get('content-disposition') || '';
+  const match = cd.match(/filename="?([^"]+)"?/i);
+  const fallbackName = `DuraSmart-${params.ledgerType === 'creditors' ? 'Creditors' : 'Debtors'}-Report-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const filename = match?.[1] || fallbackName;
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 export function listCreditors(params: ListDebtorsParams = {}): Promise<ServerPage<ServerDebtor>> {

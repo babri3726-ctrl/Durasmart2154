@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/api_sync_service.dart';
 import '../../core/formatters.dart';
@@ -409,6 +410,45 @@ class _DebtorListScreenState extends State<DebtorListScreen> {
       appBar: AppBar(
         title: Text(_isCreditorMode ? 'Sundry Creditors' : 'Debtor Master'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.download_rounded),
+            tooltip: 'Download Excel Report',
+            onPressed: () async {
+              final sm = ScaffoldMessenger.of(context);
+              sm.showSnackBar(
+                const SnackBar(
+                  content: Text('Generating Excel report...'),
+                  duration: Duration(seconds: 2),
+                ),
+              );
+              final statusParam = _selectedStatus == 'Verified'
+                  ? 'verified'
+                  : _selectedStatus == 'Mismatches'
+                      ? 'mismatch'
+                      : null;
+              final file = await ApiSyncService.downloadDebtorsExcel(
+                q: _query,
+                state: _selectedTerritory == 'All' ? null : _selectedTerritory,
+                statusFilter: statusParam,
+                ledgerType: _isCreditorMode ? 'creditors' : 'debtors',
+              );
+              if (!mounted) return;
+              if (file == null) {
+                sm.showSnackBar(
+                  const SnackBar(content: Text('Could not download Excel report. Check connection.')),
+                );
+                return;
+              }
+              await SharePlus.instance.share(
+                ShareParams(
+                  text: _isCreditorMode
+                      ? 'DuraSmart Sundry Creditors Report'
+                      : 'DuraSmart Sundry Debtors Report',
+                  files: [XFile(file.path)],
+                ),
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.cleaning_services_rounded),
             tooltip: 'Clean Duplicate Vouchers',
