@@ -1673,6 +1673,7 @@ function DebtorListCard() {
   const [stateFilter, setStateFilter] = useState<string>('all');
   const [salespersonFilter, setSalespersonFilter] = useState<string>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selectingAll, setSelectingAll] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [syncingBenchmarks, setSyncingBenchmarks] = useState(false);
   const [benchmarksMessage, setBenchmarksMessage] = useState<string | null>(null);
@@ -1805,6 +1806,24 @@ function DebtorListCard() {
     },
     [activeOnly, statusFilter, ledgerType, stateFilter, salespersonFilter, sortBy, letterFilter, minAmount, maxAmount, dateFrom, dateTo],
   );
+
+  const handleSelectAllMatching = async () => {
+    setSelectingAll(true);
+    try {
+      const res = await listDebtors({
+        ...buildFilterParams(),
+        page: 1,
+        pageSize: 5000,
+      });
+      const allIds = res.items.map((r) => r.id || r.customerId || '').filter(Boolean);
+      setSelectedIds(new Set(allIds));
+      toast.success(`Selected all ${allIds.length} matching parties`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to select all matching parties');
+    } finally {
+      setSelectingAll(false);
+    }
+  };
 
   const handleDownloadExcel = async () => {
     setExportingExcel(true);
@@ -2513,6 +2532,16 @@ function DebtorListCard() {
         )}
 
         <div className="ml-auto flex items-center gap-2">
+          {total > 0 && selectedIds.size < total && (
+            <button
+              type="button"
+              disabled={selectingAll}
+              onClick={() => void handleSelectAllMatching()}
+              className="rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+            >
+              {selectingAll ? 'Selecting…' : `Select All (${total})`}
+            </button>
+          )}
           {selectedIds.size > 0 && (
             <button
               type="button"
@@ -2560,6 +2589,38 @@ function DebtorListCard() {
       )}
       {state === 'ready' && rows.length > 0 && (
         <>
+          {rows.every((r) => selectedIds.has(r.id || r.customerId || '')) && total > rows.length && (
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-[11px] text-indigo-900">
+              {selectedIds.size >= total ? (
+                <>
+                  <span>
+                    All <strong>{total}</strong> matching parties are selected across all pages.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set())}
+                    className="font-bold text-indigo-700 underline hover:text-indigo-900"
+                  >
+                    Clear selection
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span>
+                    All <strong>{rows.length}</strong> parties on this page are selected ({selectedIds.size} total selected).
+                  </span>
+                  <button
+                    type="button"
+                    disabled={selectingAll}
+                    onClick={() => void handleSelectAllMatching()}
+                    className="font-bold text-indigo-700 underline hover:text-indigo-900 disabled:opacity-50"
+                  >
+                    {selectingAll ? 'Selecting all…' : `Select all ${total} matching parties`}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           <div className="overflow-x-auto rounded-field border border-line">
             <table className="w-full min-w-[700px] text-left text-[12px]">
               <thead>
