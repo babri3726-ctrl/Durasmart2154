@@ -1023,6 +1023,7 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                 cur.execute("""
                     UPDATE parties
                     SET tally_status = ?,
+                        tally_closing_paise = NULL,
                         tally_diff_paise = 0,
                         has_authoritative_ledger = 0
                     WHERE id = ?

@@ -1362,35 +1362,54 @@ def parse_debtor_balance_workbook(
     start_row = header_row + 1
 
     # Dynamically scan header rows (from header_row to header_row + 4)
+    tx_cols: set[int] = set()
     for r in range(header_row, min(header_row + 4, ws.max_row + 1)):
-        for c in range(1, min(15, ws.max_column + 1)):
+        for c in range(1, min(20, ws.max_column + 1)):
             val = str(ws.cell(r, c).value or "").strip().lower()
-            if "closing balance" in val or val == "closing":
-                sub_val1 = str(ws.cell(r + 1, c).value or "").strip().lower()
-                sub_val2 = str(ws.cell(r + 1, c + 1).value or "").strip().lower()
-                if "debit" in sub_val1 or "credit" in sub_val2 or sub_val1 in ("dr", "dr.") or sub_val2 in ("cr", "cr."):
-                    cl_dr_col, cl_cr_col = c, c + 1
-                    layout = "split_dr_cr"
-                    start_row = max(start_row, r + 2)
-                else:
+            if "transaction" in val:
+                tx_cols.add(c)
+                tx_cols.add(c + 1)
+            elif "closing balance" in val or val in ("closing", "closing bal", "closing bal."):
+                # Check r+1 (and r+2 in case of spacer row) for Debit / Credit subheaders
+                found_split = False
+                for offset in (1, 2):
+                    if r + offset > ws.max_row:
+                        continue
+                    sub_val1 = str(ws.cell(r + offset, c).value or "").strip().lower()
+                    sub_val2 = str(ws.cell(r + offset, c + 1).value or "").strip().lower()
+                    if "debit" in sub_val1 or "credit" in sub_val2 or sub_val1 in ("dr", "dr.") or sub_val2 in ("cr", "cr."):
+                        cl_dr_col, cl_cr_col = c, c + 1
+                        layout = "split_dr_cr"
+                        start_row = max(start_row, r + offset + 1)
+                        found_split = True
+                        break
+                if not found_split:
                     cl_dr_col = c
                     cl_cr_col = None
                     layout = "single_col"
                     start_row = max(start_row, r + 1)
-            elif "opening balance" in val or val == "opening":
-                sub_val1 = str(ws.cell(r + 1, c).value or "").strip().lower()
-                sub_val2 = str(ws.cell(r + 1, c + 1).value or "").strip().lower()
-                if "debit" in sub_val1 or "credit" in sub_val2 or sub_val1 in ("dr", "dr.") or sub_val2 in ("cr", "cr."):
-                    op_dr_col, op_cr_col = c, c + 1
-                    start_row = max(start_row, r + 2)
+            elif "opening balance" in val or val in ("opening", "opening bal", "opening bal."):
+                for offset in (1, 2):
+                    if r + offset > ws.max_row:
+                        continue
+                    sub_val1 = str(ws.cell(r + offset, c).value or "").strip().lower()
+                    sub_val2 = str(ws.cell(r + offset, c + 1).value or "").strip().lower()
+                    if "debit" in sub_val1 or "credit" in sub_val2 or sub_val1 in ("dr", "dr.") or sub_val2 in ("cr", "cr."):
+                        op_dr_col, op_cr_col = c, c + 1
+                        start_row = max(start_row, r + offset + 1)
+                        break
                 else:
                     op_dr_col = c
                     op_cr_col = None
 
     # Fallback to standard 4-column layout if neither opening nor closing was detected
+    # (never pick columns explicitly marked as Transactions)
     if cl_dr_col is None and op_dr_col is None:
         op_dr_col, op_cr_col = 2, 3
-        cl_dr_col, cl_cr_col = 4, 5
+        if 4 in tx_cols or 5 in tx_cols:
+            cl_dr_col, cl_cr_col = 6, 7
+        else:
+            cl_dr_col, cl_cr_col = 4, 5
         layout = "split_dr_cr"
 
     def to_float(val):
