@@ -3422,6 +3422,19 @@ def sync_debtor_benchmarks():
         "details": res
     }
 
+@app.post("/api/v1/debtors/clear-mismatches")
+def clear_debtor_mismatches():
+    cleared = db.clear_tally_mismatches()
+    persisted = db.load_all_persisted_state()
+    for k in ["debtors", "customers"]:
+        if k in persisted:
+            STATE[k] = persisted[k]
+    return {
+        "status": "success",
+        "clearedCount": cleared,
+        "message": f"Cleared {cleared} Tally mismatch badge(s).",
+    }
+
 @app.get("/api/v1/debtors/duplicates/preview")
 def preview_duplicate_vouchers(partyId: Optional[str] = None):
     return {

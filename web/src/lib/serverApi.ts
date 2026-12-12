@@ -2215,6 +2215,10 @@ export function syncDebtorBenchmarks(): Promise<{ status: string; message: strin
   return send('/debtors/sync-benchmarks', { method: 'POST' });
 }
 
+export function clearDebtorMismatches(): Promise<{ status: string; clearedCount: number; message: string }> {
+  return send('/debtors/clear-mismatches', { method: 'POST' });
+}
+
 export async function uploadDebtorBenchmarks(file: File): Promise<{ status: string; message: string; details: any }> {
   const form = new FormData();
   form.append('file', file);

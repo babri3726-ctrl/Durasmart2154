@@ -1029,6 +1029,25 @@ def apply_debtor_balance_benchmarks(benchmarks_data: list[dict] | dict, restore_
                     WHERE id = ?
                 """, (status, cid))
 
+
+def clear_tally_mismatches() -> int:
+    """Clears stale Tally mismatch badges on customer parties without altering actual balances."""
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            UPDATE parties
+            SET tally_status = 'unbenchmarked',
+                tally_closing_paise = NULL,
+                tally_diff_paise = 0,
+                has_authoritative_ledger = 0
+            WHERE party_type = 'customer' AND tally_status = 'mismatch'
+            """
+        )
+        cleared = cur.rowcount or 0
+        conn.commit()
+        return int(cleared)
+
         inserted_count = 0
         for bm in benchmarks:
             if id(bm) not in matched_bm_ids:

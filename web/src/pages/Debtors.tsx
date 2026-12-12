@@ -87,6 +87,7 @@ import {
   uploadOpeningBalances,
   resetAccountingBalances,
   syncDebtorBenchmarks,
+  clearDebtorMismatches,
   uploadDebtorBenchmarks,
   uploadPartyLedger,
   listEmployees,
@@ -2549,6 +2550,24 @@ function DebtorListCard() {
               className="rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-semibold text-muted hover:text-ink"
             >
               Clear ({selectedIds.size})
+            </button>
+          )}
+          {statusFilter === 'mismatch' && total > 0 && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const res = await clearDebtorMismatches();
+                  toast.success(res.message);
+                  invalidate(syncKeys.debtors, syncKeys.customers);
+                  retry();
+                } catch (err: any) {
+                  toast.error(err?.message || 'Failed to clear mismatches');
+                }
+              }}
+              className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
+            >
+              Clear Mismatches ({total})
             </button>
           )}
           <button
