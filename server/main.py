@@ -3131,6 +3131,21 @@ def update_voucher_endpoint(voucher_id: str, body: VoucherUpdateRequest):
             STATE[k] = persisted[k]
     return res
 
+@app.get("/api/v1/vouchers/batches")
+def get_voucher_batches_endpoint():
+    return {"items": db.list_voucher_batches()}
+
+@app.delete("/api/v1/vouchers/batches/{file_sha256}")
+def delete_voucher_batch_endpoint(file_sha256: str):
+    res = db.delete_vouchers_by_sha(file_sha256)
+    if res["deletedCount"] == 0:
+        raise HTTPException(status_code=404, detail="No vouchers found for this batch")
+    persisted = db.load_all_persisted_state()
+    for k in ["debtors", "customers"]:
+        if k in persisted:
+            STATE[k] = persisted[k]
+    return {"status": "success", **res}
+
 @app.delete("/api/v1/vouchers/{voucher_id}")
 def delete_voucher_endpoint(voucher_id: str):
     ok = db.delete_voucher(voucher_id)

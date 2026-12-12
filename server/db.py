@@ -2551,6 +2551,63 @@ def delete_voucher(voucher_id: str) -> bool:
         conn.commit()
         return True
 
+
+def list_voucher_batches() -> list[dict[str, Any]]:
+    """Returns summary of uploaded voucher batches grouped by file_sha256."""
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT
+                COALESCE(file_sha256, '') AS file_sha256,
+                MIN(book_source) AS book_source,
+                COUNT(*) AS voucher_count,
+                MIN(voucher_date) AS min_date,
+                MAX(voucher_date) AS max_date,
+                MIN(created_at) AS min_created_at,
+                MAX(created_at) AS max_created_at
+            FROM vouchers
+            WHERE file_sha256 IS NOT NULL AND TRIM(file_sha256) != ''
+            GROUP BY file_sha256
+            ORDER BY MAX(created_at) DESC
+            """
+        )
+        return [
+            {
+                "fileSha256": r["file_sha256"],
+                "bookSource": r["book_source"] or "",
+                "voucherCount": int(r["voucher_count"] or 0),
+                "minDate": r["min_date"] or "",
+                "maxDate": r["max_date"] or "",
+                "createdAt": r["max_created_at"] or r["min_created_at"] or "",
+            }
+            for r in cur.fetchall()
+        ]
+
+
+def delete_vouchers_by_sha(file_sha256: str) -> dict[str, Any]:
+    """Deletes all vouchers belonging to a file_sha256 batch in one transaction and recomputes affected party balances."""
+    sha = (file_sha256 or "").strip()
+    if not sha:
+        return {"deletedCount": 0, "affectedParties": 0}
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT DISTINCT party_id FROM vouchers WHERE file_sha256 = ? AND party_id IS NOT NULL",
+            (sha,),
+        )
+        party_ids = [r["party_id"] for r in cur.fetchall() if r["party_id"]]
+        cur.execute("DELETE FROM vouchers WHERE file_sha256 = ?", (sha,))
+        deleted_count = cur.rowcount or 0
+        for pid in party_ids:
+            recompute_party_balance(pid, conn)
+        conn.commit()
+        return {
+            "fileSha256": sha,
+            "deletedCount": int(deleted_count),
+            "affectedParties": len(party_ids),
+        }
+
 def transfer_voucher(voucher_id: str, target_party_id: str, notes: str = "") -> dict[str, Any] | None:
     """Transfers a voucher to target_party_id and recomputes balances for both parties."""
     with get_connection() as conn:
