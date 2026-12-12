@@ -1042,6 +1042,7 @@ def clear_tally_mismatches() -> int:
                 tally_diff_paise = 0,
                 has_authoritative_ledger = 0
             WHERE tally_status = 'mismatch'
+               OR (tally_closing_paise IS NOT NULL AND ABS(COALESCE(balance_paise, 0) - tally_closing_paise) > 100)
             """
         )
         cleared = cur.rowcount or 0
